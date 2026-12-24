@@ -1,10 +1,19 @@
 # zipline-asm
 
+> Are you tired of your ShareX uploads being handled by a slow, memory-hungry Node.js server? Do you want a file upload server that is fast, lightweight, and written entirely in assembly language? Do you want to have a mental breakdown when reading source code while simultaneously sharing memes in record speed? Then look no further than zipline-asm, the ultimate ShareX/file upload server that will make your head spin and your files fly!
+> `libc` is bloat, `node` is for losers, and `C` is for people who can't handle the raw power of assembly. With zipline-asm, you'll experience the thrill of writing code that is so low-level, it makes your brain hurt. You'll be able to upload files faster than you can say "I don't know what I'm doing," and you'll be able to do it all without any pesky libraries getting in your way.
+
+## Control your server like it was designed for
+
+Tired of a huge `node_modules` folder that takes half of your hosting space? Want to be in total control (while having mental fatigue by looking at what is basically a wall of unintelligble words)? Want to have a mental breakdown when reading source code while simultaneously sharing memes in record speed? Then zipline-asm is the answer to your prayers. With zipline-asm, you'll be able to control your server like it was designed for, without any unnecessary bloat or complexity. You'll be able to upload files faster than you can say "I don't know what I'm doing," and you'll be able to do it all without any pesky libraries getting in your way.
+
+Using state-of-the-art assembly language techniques, straight from the depths of the Linux kernel, zipline-asm is a file upload server that will make your head spin and your files fly. With its lightning-fast performance and minimal resource usage, you'll be able to handle even the largest file uploads with ease. And with its simple, intuitive interface, you'll be able to manage your files like a pro, without any unnecessary complexity or confusion.
+
 [Zipline](https://github.com/diced/zipline), a ShareX / file upload server, rewritten in x86-64
 assembly. No libc, no libraries, only raw Linux system calls. It is a proof of concept and a joke.
 
-> **Do not expose this to the internet or point it at a database you care about.** It is a
-> hand-written network server in assembly.
+> [!WARNING]
+> **Do not expose this to the internet or point it at anything you care about be it a server, database or any other things.** It is a hand-written —read vibecoded— network server in assembly. It has **NO** actual security measures. This entire project is a total joke and is not meant to be used in production. It is a fun experiment in low-level programming and a way to learn about the inner workings of network servers. Please do not take it seriously or use it for anything important.
 
 ## Status
 
@@ -49,6 +58,9 @@ Prisma-era database as upstream does. Password hashes, API tokens and encrypted 
 upstream's formats.
 
 It has had no security review. Keys and passwords are not wiped from memory after use.
+
+> [!TIP]
+> Did you know that x86-64 assembly is one of the oldest programming languages still in use today? It has been around since the 1970s and is still used in modern operating systems and applications. Learning assembly language can give you a deeper understanding of how computers work and how to write efficient code. So why not give zipline-asm a try and see what you can learn?
 
 ## Known differences from upstream
 

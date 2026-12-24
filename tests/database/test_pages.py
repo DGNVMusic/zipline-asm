@@ -7,6 +7,7 @@ posts, themes, languages and the PWA files. Standard library only; needs Docker.
 import base64
 import hmac
 import html
+import io
 import json
 import os
 import random
@@ -16,6 +17,7 @@ import sys
 import time
 import unittest
 import urllib.parse
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -123,6 +125,151 @@ class SignIn(PageCase):
         self.assertEqual(headers["x-content-type-options"], "nosniff")
         self.assertEqual(headers["x-frame-options"], "DENY")
         self.assertEqual(headers["cache-control"], "no-store")
+
+
+class PasswordGuessing(PageCase):
+    env = {"RATELIMIT_ENABLED": "true"}
+
+    def guesses(self, form_path, api_path):
+        wrong = {"password": "no"}
+        first = self.submit(form_path, wrong, cookie="")
+        self.assertEqual(first.status, 403, first)
+        second = self.submit(form_path, {"password": "secret"}, cookie="")
+        self.assertEqual(second.status, 429, second)
+        self.assertEqual(second.headers["content-type"].split(";")[0], "text/html")
+        self.assertIn(b"Too many attempts", second.body)
+        self.assertIn("retry-after", second.headers)
+        # the API and the form count together
+        self.assertEqual(self.app.post(api_path, json_body=wrong).status, 429)
+
+    def test_protected_file_and_url(self):
+        url = self.app.uploaded(("g.txt", "text/plain", b"hi"), headers={"x-zipline-password": "secret"})[0]["url"]
+        name = url.rsplit("/", 1)[1]
+        self.guesses(f"/view/{name}", f"/api/user/files/{name}/password")
+        r = self.app.post("/api/user/urls", json_body={"destination": "https://example.com/", "vanity": "guess"},
+                          headers={"x-zipline-password": "secret"}, auth=True)
+        self.assertEqual(r.status, 200, r)
+        self.guesses("/view/url/guess", "/api/user/urls/guess/password")
+
+    def test_login_form(self):
+        statuses = [self.submit("/auth/login", {"username": USERNAME, "password": "no"}, cookie="").status
+                    for _ in range(8)]
+        self.assertEqual(statuses[-1], 429, statuses)
+        self.assertEqual(statuses[0], 400, statuses)
+
+
+class FileRequests(PageCase):
+    def request(self, **body):
+        r = self.app.post("/api/user/file-requests", json_body={"name": "Send", **body}, cookie=self.cookie)
+        self.assertEqual(r.status, 200, r)
+        return r.json["id"]
+
+    def visit(self, path, status=200, cookie=""):
+        r = self.app.get(path, cookie=cookie)
+        self.assertEqual(r.status, status, r)
+        return r.body.decode()
+
+    def give(self, path, files, fields=(), cookie="", headers=None):
+        body, kind = multipart(fields, files)
+        return self.app.post(path, body=body, headers={**kind, **(headers or {})}, cookie=cookie)
+
+    def zipped(self, path, cookie=""):
+        r = self.app.get(path, cookie=cookie)
+        self.assertEqual((r.status, r.headers["content-type"]), (200, "application/zip"), r)
+        with zipfile.ZipFile(io.BytesIO(r.body)) as archive:
+            self.assertIsNone(archive.testzip())
+            return sorted(archive.read(name) for name in archive.namelist())
+
+    def test_visitor_sends_files(self):
+        key = self.request(name="<b>&", description="a <script>", allowUploaderInfo=True,
+                           allowedTypes=["text/plain"], expiresAt="2999-01-02T03:04:05Z")
+        page = "/request/" + key
+        text = self.visit(page)
+        self.assertIn("<h1>&lt;b&gt;&amp;</h1>", text)
+        self.assertIn("a &lt;script&gt;", text)
+        self.assertIn("2999-01-02 03:04 UTC", text)
+        self.assertNotIn("Received files", text)
+
+        r = self.give(page, [("a.txt", "text/plain", b"one"), ("b.txt", "text/plain", b"two")],
+                      [("x-zipline-uploader-name", "Zoë"), ("x-zipline-uploader-note", "n" * 500)])
+        self.redirects(r, page + "?sent=2")
+        self.assertIn("Uploaded 2 files", self.visit(r.headers["location"]))
+        self.assertEqual(self.app.sql(f"""SELECT count(*), min("uploaderName"), min(length("uploaderNote")),
+                                                 bool_and(anonymous)
+                                          FROM "File" WHERE "fileRequestId" = '{key}'"""), "2|Zoë|500|t")
+
+        r = self.give(page, [("a.png", "image/png", b"x")])
+        self.assertEqual(r.status, 400, r)
+        self.assertIn(b"E1075", r.body)
+        r = self.give(page, [("a.txt", "text/plain", b"x")], headers={"sec-fetch-site": "cross-site"})
+        self.assertEqual(r.status, 403, r)
+        # without the form, the link is no way to upload anywhere else
+        r = self.give("/api/upload", [("a.txt", "text/plain", b"x")])
+        self.assertIn(r.status, (401, 403), r)
+
+    def test_password_list_and_export(self):
+        key = self.request(vanity="drop-box", password="secret", showReceivedFiles=True)
+        page = "/request/drop-box"
+        export = f"/api/file-request/{key}/export"
+        text = self.visit(page)
+        self.assertIn('name="password"', text)
+        self.assertNotIn("multipart", text)
+        self.assertNotIn("Received files", text)
+        self.assertEqual(self.give(page, [("a.txt", "text/plain", b"x")]).status, 403)
+
+        self.assertEqual(self.submit(page, {"password": ""}, cookie="").status, 400)
+        r = self.submit(page, {"password": "no"}, cookie="")
+        self.assertEqual((r.status, r.cookies), (403, []), r)
+        r = self.submit(page, {"password": "secret"}, cookie="")
+        self.redirects(r, page)
+        mine, api = r.cookies
+
+        for name, data in (("open", b"open"), ("locked", b"locked"), ("once", b"once")):
+            r = self.give(page, [(f"{name}.txt", "text/plain", data)], cookie=mine)
+            self.redirects(r, page + "?sent=1")
+            newest = f"""(SELECT id FROM "File" WHERE "fileRequestId" = '{key}'
+                          ORDER BY "createdAt" DESC LIMIT 1)"""
+            if name == "locked":
+                self.app.sql(f"""UPDATE "File" SET password = (SELECT password FROM "FileRequest" WHERE id = '{key}')
+                                 WHERE id = {newest}""")
+            if name == "once":
+                self.app.sql(f'UPDATE "File" SET "maxViews" = 1 WHERE id = {newest}')
+
+        text = self.visit(page, cookie=mine)
+        self.assertIn("Received files", text)
+        self.assertIn(export, text)
+        self.assertEqual(text.count("<tr>"), 3)
+        self.assertNotIn("token=", text)
+
+        # visitors get what anyone may open; the owner gets everything
+        self.visit(export, status=403)
+        self.assertEqual(self.zipped(export, cookie=api), [b"open"])
+        self.assertEqual(self.zipped(f"/api/user/file-requests/{key}/export", cookie=self.cookie),
+                         [b"locked", b"once", b"open"])
+        self.visit(f"/api/user/file-requests/{key}/export", status=401)
+
+        self.app.sql('UPDATE "FileRequest" SET "showReceivedFiles" = false')
+        self.visit(export, status=403, cookie=api)
+        self.assertNotIn("Received files", self.visit(page, cookie=mine))
+
+    def test_closed_and_unknown(self):
+        key = self.request()
+        self.app.sql(f"""UPDATE "FileRequest" SET enabled = false WHERE id = '{key}'""")
+        text = self.visit("/request/" + key)
+        self.assertNotIn("multipart", text)
+        r = self.give("/request/" + key, [("a.txt", "text/plain", b"x")])
+        self.assertGreaterEqual(r.status, 400, r)
+        self.assertEqual(self.app.sql(f"""SELECT count(*) FROM "File" WHERE "fileRequestId" = '{key}'"""), "0")
+        self.visit("/request/nothing", status=404)
+        self.visit("/request/", status=404)
+        self.visit("/request/%00", status=404)
+
+
+class FileRequestsOff(PageCase):
+    env = {"FEATURES_FILE_REQUESTS": "false"}
+
+    def test_no_page(self):
+        self.assertEqual(self.app.get("/request/anything").status, 404)
 
 
 class Forms(PageCase):

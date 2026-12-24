@@ -13,7 +13,7 @@ extern api_error, api_error_msg, api_internal, not_found, res_header
 extern sb_put, sb_putc, sb_put_u64, json_escape
 extern mem_eq, mem_eq_nocase, mem_copy, parse_u64, trim
 extern random_chars, make_cuid, password_hash, password_verify
-extern access_token, query_token_ok, reply_token
+extern access_token, query_token_ok, reply_token, rate_global
 extern put_domain, put_path, set_domain, pick_domain
 extern db_exec, db_text, db_script, db_q, db_params
 extern log_begin, log_msg, log_kv, log_end
@@ -842,6 +842,11 @@ FUNC api_urls_create
     call parse_body
     test eax, eax
     jz .schema
+    mov edi, 12
+    STRING rsi, edx, "/api/user/urls"
+    call rate_global
+    test eax, eax
+    jz .out
 
     ; --- headers
     mov qword [rsp + 16], 0

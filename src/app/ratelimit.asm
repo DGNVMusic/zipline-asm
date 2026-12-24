@@ -10,6 +10,7 @@
 
 extern user, peer_addr, response, res_header, plain_error, http_header
 extern st_ratelimit_enabled, st_ratelimit_max, st_core_trust_proxy, st_core_trusted_proxies
+extern st_ratelimit_window, st_ratelimit_admin_bypass, st_ratelimit_allow_list, mem_eq
 extern time_mono_ms, sb_new, sb_put, sb_putc, sb_put_u64
 
 %define SLOTS 4096
@@ -21,6 +22,7 @@ struc SLOT
     .window resq 1
 endstruc
 %define MAPPING (8 + SLOTS * SLOT_size)
+%define DEFAULT_WINDOW 60000        ; milliseconds (@fastify/rate-limit's own)
 
 section .rodata
 LSTR h_limit, "x-ratelimit-limit"
@@ -28,6 +30,17 @@ LSTR h_remaining, "x-ratelimit-remaining"
 LSTR h_reset, "x-ratelimit-reset"
 LSTR h_retry, "retry-after"
 LSTR h_forwarded, "x-forwarded-for"
+LSTR s_day, " day"
+LSTR s_hour, " hour"
+LSTR s_minute, " minute"
+LSTR s_second, " second"
+align 8
+spans:
+    dq 86400000, s_day, s_day_len
+    dq 3600000, s_hour, s_hour_len
+    dq 60000, s_minute, s_minute_len
+    dq 1000, s_second, s_second_len
+    dq 0
 
 section .bss align=8
 table:   resq 1             ; the mapping (a lock word, then the slots), or 0
@@ -153,7 +166,7 @@ trusted:
 
 ; client_address(sb): the address the request came from, looking past trusted
 ; proxies as far as x-forwarded-for reaches
-client_address:
+FUNC client_address
     push rbx
     push r12
     push r13
@@ -248,6 +261,52 @@ client_address:
     pop rbx
     ret
 
+; put_span(sb, milliseconds): "1 minute", "10 seconds", "60 ms", as
+; @lukeed/ms writes a length of time
+put_span:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov r12, rsi
+    lea r13, [spans]
+.unit:
+    cmp qword [r13], 0
+    je .milliseconds
+    cmp r12, [r13]
+    jae .found
+    add r13, 24
+    jmp .unit
+.found:
+    mov rax, [r13]
+    shr rax, 1
+    add rax, r12
+    xor edx, edx
+    div qword [r13]                 ; rounded
+    mov r12, rax
+    mov rdi, rbx
+    mov rsi, rax
+    call sb_put_u64
+    mov rsi, [r13 + 8]
+    mov rdx, [r13 + 16]
+    call sb_put
+    cmp r12, 1
+    je .out
+    mov rdi, rbx
+    mov esi, 's'
+    call sb_putc
+    jmp .out
+.milliseconds:
+    mov rdi, rbx
+    mov rsi, r12
+    call sb_put_u64
+    SBL " ms"
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 ; header(name, len, value): a response header with a number in it
 header:
     push rbx
@@ -272,8 +331,88 @@ header:
     pop rbx
     ret
 
+; rate_global(tag, route, len) -> 1 to go on | 0 with 429 replied
+; upstream's `server.rateLimit()`: ratelimitMax requests in ratelimitWindow
+; (which it takes as milliseconds), unless the caller is excused.
+FUNC rate_global
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rdi                    ; tag
+    mov r13, rsi                    ; route
+    mov r14, rdx
+    cmp qword [st_ratelimit_enabled], 0
+    je .yes
+    cmp qword [st_ratelimit_max], 0
+    je .yes
+    cmp qword [st_ratelimit_admin_bypass], 0
+    je .listed
+    cmp qword [user + USER.id_len], 0
+    je .listed
+    cmp qword [user + USER.role], ROLE_ADMIN
+    jae .yes
+.listed:
+    cmp qword [st_ratelimit_allow_list + 8], 0
+    je .count
+    ; the key upstream would look up: "<user or address>-<route>-POST"
+    lea rdi, [r14 + 256]
+    call sb_new
+    mov rbx, rax
+    mov rdi, rax
+    cmp qword [user + USER.id_len], 0
+    je .address
+    SBM [user + USER.id], [user + USER.id_len]
+    jmp .route
+.address:
+    call client_address
+    mov rdi, rbx
+.route:
+    SBL "-"
+    SBM r13, r14
+    SBL "-POST"
+    xor r15d, r15d
+.entry:
+    cmp r15, [st_ratelimit_allow_list + 8]
+    jae .count
+    mov rax, r15
+    shl rax, 4
+    add rax, [st_ratelimit_allow_list]
+    mov rdi, [rax]
+    mov rsi, [rax + 8]
+    mov rdx, [rbx + SB.ptr]
+    mov rcx, [rbx + SB.len]
+    call mem_eq
+    test eax, eax
+    jnz .yes
+    inc r15
+    jmp .entry
+.count:
+    mov rdi, r12
+    mov rsi, [st_ratelimit_window]
+    test rsi, rsi
+    jnz .window
+    mov esi, DEFAULT_WINDOW
+.window:
+    mov rdx, [st_ratelimit_max]
+    mov ecx, 1
+    call rate_window
+    jmp .out
+.yes:
+    mov eax, 1
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 ; rate_check(tag, seconds, max, by_user) -> 1 to go on | 0 with 429 replied
 FUNC rate_check
+    imul rsi, rsi, 1000
+FUNC rate_window                    ; the same, with the window in milliseconds
     push rbx
     push r12
     push r13
@@ -287,7 +426,7 @@ FUNC rate_check
     cmp qword [table], 0
     je .yes
     mov r12, rdi                    ; tag
-    imul r13, rsi, 1000             ; window in milliseconds
+    mov r13, rsi                    ; window in milliseconds
     mov r14, rdx                    ; max
     mov r15, rcx
 
@@ -384,7 +523,7 @@ FUNC rate_check
     mov rbx, [rax + SLOT.start]
     mov dword [r8], 0
 
-    ; seconds left, rounded up
+    ; what is left of the window, then in seconds, rounded up
     mov rax, rbx
     add rax, r13
     sub rax, r15
@@ -420,13 +559,8 @@ FUNC rate_check
     mov r13, rax
     mov rdi, rax
     SBL "Rate limit exceeded, retry in "
-    mov rsi, rbx
-    call sb_put_u64
-    SBL " second"
-    cmp rbx, 1
-    je .message
-    SBL "s"
-.message:
+    imul rsi, rbx, 1000             ; upstream words the whole seconds, in the largest unit
+    call put_span
     mov edi, 429
     mov rsi, [r13 + SB.ptr]
     mov rdx, [r13 + SB.len]

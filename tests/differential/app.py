@@ -9,10 +9,13 @@ runs from a temporary copy, so nothing is written into the checkout's sources.
 """
 
 import difflib
+import glob
 import http.client
 import json
 import os
+import io
 import re
+import zipfile
 import shutil
 import signal
 import subprocess
@@ -126,6 +129,18 @@ def scrub(text, side):
     return text
 
 
+def unzipped(raw, side):
+    """The names and contents of an archive; upstream compresses, the rewrite stores."""
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        assert archive.testzip() is None, f"{side.name}: a bad checksum"
+        entries = []
+        for name in archive.namelist():
+            text = re.sub(r"^[a-z0-9]{24}_", "ID_", name)
+            text = re.sub(r"(^|_)[A-Za-z0-9]{6}(\.[A-Za-z]+)?$", r"\1RANDOM\2", text)
+            entries.append([text, archive.read(name).decode("latin-1")])
+        return sorted(entries)
+
+
 def normalise(value, side, key=None):
     if isinstance(value, dict):
         # "dev" marks upstream's development mode, in which it runs here
@@ -137,11 +152,11 @@ def normalise(value, side, key=None):
     if isinstance(value, str):
         if key in ("id", "userId") and re.fullmatch(r"[a-z0-9]{20,40}|[A-Za-z0-9]{32}", value):
             return "ID"
-        if key == "token" or (key == "code" and len(value) == 6):
+        if key in ("token", "partialToken") or (key == "code" and len(value) == 6):
             return "RANDOM"
         value = scrub(value, side)
         if key in ("name", "url", "originalName"):
-            value = re.sub(r"(^|/)[A-Za-z0-9]{6}(\.[a-z]+)?$", r"\1RANDOM\2", value)
+            value = re.sub(r"(^|/)[A-Za-z0-9]{6}(\.[A-Za-z]+)?$", r"\1RANDOM\2", value)
         return value
     return value
 
@@ -154,7 +169,7 @@ class Differential:
         self.compared = 0
 
     def check(self, label, method, path, body=None, headers=None, json_body=None, compare_body=True, save=None,
-              not_found=False, known=None):
+              not_found=False, known=None, ignore=()):
         """path, headers and bodies may be callables taking the side.
 
         not_found: a 404 outside /api, which upstream answers with its web app;
@@ -176,12 +191,16 @@ class Differential:
             if "location" in shown:
                 shown["location"] = re.sub(r"^/view/url/[a-z0-9]+$", "/view/url/ID", shown["location"])
             if "set-cookie" in received:
-                shown["set-cookie"] = received["set-cookie"].split("=")[0]
+                shown["set-cookie"] = scrub(received["set-cookie"].split("=")[0], side)
             if compare_body:
-                if received.get("content-type", "").startswith("application/json") and raw:
+                if status == 200 and received.get("content-type", "").startswith("application/zip"):
+                    shown["body"] = unzipped(raw, side)
+                elif received.get("content-type", "").startswith("application/json") and raw:
                     shown["body"] = normalise(json.loads(raw), side)
                 else:
                     shown["body"] = scrub(raw.decode("latin-1"), side)[:400]
+            for name in ignore:  # headers only one side means to send
+                shown.pop(name, None)
             if not_found:
                 shown.pop("content-type", None)
                 shown.pop("body", None)
@@ -274,8 +293,7 @@ def scenario(d):
         ("x-zipline-filename", "a%2Fb"), ("x-zipline-file-extension", "a/b"), ("x-zipline-folder", "nope"),
         ("content-range", "bytes 0-1/2"),
     ):
-        upload(f"upload with {name}: {value}", [("a.bin", "application/octet-stream", b"a")], {name: value},
-               known="chunked uploads are not implemented" if name == "content-range" else None)
+        upload(f"upload with {name}: {value}", [("a.bin", "application/octet-stream", b"a")], {name: value})
     upload("upload disabled extension", [("a.exe", "application/octet-stream", b"a")])
     upload("upload disabled type", [("a.bin", "application/x-bad", b"a")])
     upload("upload too large", [("big.bin", "application/octet-stream", b"x" * 102401)],
@@ -497,6 +515,10 @@ def main():
         shutil.copytree(UPSTREAM, copy, symlinks=True,
                         ignore=shutil.ignore_patterns("node_modules", "uploads", ".git", ".env*"))
         os.symlink(os.path.join(UPSTREAM, "node_modules"), os.path.join(copy, "node_modules"))
+        # upstream puts chunked uploads together in a worker that it loads from its build output
+        esbuild = max(glob.glob(os.path.join(UPSTREAM, "node_modules/.pnpm/esbuild@*/node_modules/esbuild/bin/esbuild")))
+        subprocess.run([esbuild, "src/offload/partial.ts", "--bundle", "--platform=node", "--format=esm", "--packages=external",
+                        "--outfile=build/offload/partial.js", "--log-level=warning"], cwd=copy, check=True)
         Postgres.start()
         sides = []
         try:

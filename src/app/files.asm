@@ -81,6 +81,7 @@ SQL sql_delete_viewed, `DELETE FROM "File" WHERE "id" = $1 AND "name" = $2 AND "
 SQL sql_password, `SELECT "id", "name", "password" FROM "File" WHERE "id" = $1 OR "name" = $1 LIMIT 1`
 
 section .bss align=8
+token_life: resq 1
 view_cache: resq 1              ; VIEW_SLOTS x { hash, time }, shared by workers
 global serve_owner
 serve_owner: resq 1             ; 1: the owner's preview, which is not a view
@@ -190,8 +191,12 @@ FUNC find_file
 ; --------------------------------------------------------- access tokens ----
 
 ; access_token(type, type_len, id, id_len) -> rax = token | 0, rdx = length
+; access_token_for(type, type_len, id, id_len, milliseconds): another lifetime
 ; {"type":..,"id":..,"expiry":ms}, encrypted; valid for five minutes.
 FUNC access_token
+    mov r8d, TOKEN_LIFE_MS
+FUNC access_token_for
+    mov [token_life], r8
     push rbx
     push r12
     push r13
@@ -217,7 +222,8 @@ FUNC access_token
     call json_escape
     SBL `","expiry":`
     call time_now_ms
-    lea rsi, [rax + TOKEN_LIFE_MS]
+    mov rsi, [token_life]
+    add rsi, rax
     mov rdi, r15
     call sb_put_u64
     SBL "}"

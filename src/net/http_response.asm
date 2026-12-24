@@ -220,8 +220,11 @@ FUNC http_send
     call sb_put
 .no_type:
     mov r14, [rbx + RES.body_len]
+    cmp qword [rbx + RES.stream], 0
+    jne .sliced
     cmp qword [rbx + RES.file_fd], 0
     jl .length_known
+.sliced:
     mov r14, [rbx + RES.file_len]
 .length_known:
     PUT s_length
@@ -265,6 +268,13 @@ FUNC http_send
     js .out
     test r13, r13
     jz .ok
+    cmp qword [rbx + RES.stream], 0
+    je .fixed
+    mov edi, r12d
+    mov rsi, [rbx + RES.stream_arg]
+    call [rbx + RES.stream]
+    jmp .out
+.fixed:
     cmp qword [rbx + RES.file_fd], 0
     jge .file
     mov edi, r12d

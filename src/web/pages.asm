@@ -25,14 +25,16 @@ extern api_files_bulk_patch, api_files_bulk_delete, api_recent, api_stats
 extern api_urls_list, api_urls_create, api_url_get, api_url_patch, api_url_delete
 extern api_upload, upload_form, files_for_page, set_domain, put_domain
 extern st_website_title, st_files_route, st_urls_route, st_pwa_enabled
-extern st_return_https, st_max_file_size
+extern st_return_https, st_max_file_size, st_features_file_requests, st_file_requests_route
+extern storable, unlock_request, request_cookie, api_request_public, access_ok, not_found
+extern type_file_request, type_file_request_len, api_internal
 
 %define PAGE_MAX    (4 << 20)
 %define FORM_MAX    (1 << 20)
 %define PER_PAGE    24
 %define IDS_MAX     1000
 %define LANGS       13
-%define LANG_ENTRY  (32 + 9 * 16)
+%define LANG_ENTRY  (32 + 10 * 16)
 
 section .rodata
 LSTR k_lang_cookie, "zipline_lang"
@@ -151,6 +153,7 @@ TPL urls
 TPL url
 TPL settings
 TPL message
+TPL request
 
 %macro SORT 2
 section .rodata
@@ -170,6 +173,18 @@ sorts:
     SORT "views", "by_views"
 sorts_end:
 
+LSTR h_request, "x-zipline-file-request"
+LSTR h_request_token, "x-zipline-file-request-token"
+LSTR k_protected_request, "passwordProtected"
+LSTR k_open, "open"
+LSTR k_expires_at, "expiresAt"
+LSTR k_files_pages, "filesPages"
+LSTR q_page, "page"
+LSTR q_sent, "sent"
+LSTR k_password_required, "fileRequests:public.passwordRequired"
+LSTR k_password_invalid, "fileRequests:public.passwordInvalid"
+LSTR m_slow_down, "Too many attempts. Wait a moment and try again."
+SQL sql_page_request, `SELECT "id" FROM "FileRequest" WHERE "id" = $1 OR "vanity" = $1 LIMIT 1`
 SQL sql_home, `SELECT json_build_object('files', (SELECT count(*) FROM "File" WHERE "userId" = $1), `, \
     `'types', COALESCE((SELECT json_agg(json_build_object('type', "type", 'count', c) ORDER BY c DESC, "type") `, \
     `FROM (SELECT "type", count(*) AS c FROM "File" WHERE "userId" = $1 GROUP BY "type") t), '[]'::json))::text`
@@ -2780,3 +2795,453 @@ FUNC page_uploader
 .failed:
     ERROR_PAGE 500, a_dashboard
     SETTINGS_END
+
+; ------------------------------------------------- the page of a file request ---
+
+struc RQ
+    .slug   resq 2
+    .id     resq 2
+    .token  resq 2              ; from the cookie, pointer 0: none
+    .path   resq 2              ; "<route>/<slug>"
+    .status resq 1
+    .pad    resq 1
+endstruc
+
+; request_path(rq): fill .path
+request_path:
+    push rbx
+    push r12
+    sub rsp, 8
+    mov rbx, rdi
+    mov rax, [rbx + RQ.slug + 8]
+    lea rax, [rax + rax * 2]
+    mov rdi, [st_file_requests_route + 8]
+    lea rdi, [rdi + rax + 16]
+    call sb_new
+    mov r12, rax
+    mov rdi, rax
+    SBM [st_file_requests_route], [st_file_requests_route + 8]
+    SBL "/"
+    mov rsi, [rbx + RQ.slug]
+    mov rdx, [rbx + RQ.slug + 8]
+    call pct_encode
+    mov rax, [r12 + SB.ptr]
+    mov [rbx + RQ.path], rax
+    mov rax, [r12 + SB.len]
+    mov [rbx + RQ.path + 8], rax
+    add rsp, 8
+    pop r12
+    pop rbx
+    ret
+
+; request_token_cookie(rq): the token this page was unlocked with
+request_token_cookie:
+    push rbx
+    push r12
+    sub rsp, 8
+    mov rbx, rdi
+    mov rdi, [rbx + RQ.id + 8]
+    add rdi, 32
+    call sb_new
+    mov r12, rax
+    mov rdi, rax
+    SBL "zipline_request_"
+    SBM [rbx + RQ.id], [rbx + RQ.id + 8]
+    mov rdi, [r12 + SB.ptr]
+    mov rsi, [r12 + SB.len]
+    call get_cookie
+    test rax, rax
+    jz .out
+    mov [rbx + RQ.token], rax
+    mov [rbx + RQ.token + 8], rdx
+    ; upstream's public route reads it from this header
+    lea rdi, [h_request_token]
+    mov esi, h_request_token_len
+    mov rcx, rdx
+    mov rdx, rax
+    call http_override
+.out:
+    add rsp, 8
+    pop r12
+    pop rbx
+    ret
+
+; set_request_cookies(rq, token, len): this page's, and the one upstream sets
+; for its API, which the download of the files reads
+set_request_cookies:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, rdx
+    mov rdi, [rbx + RQ.path + 8]
+    add rdi, r13
+    add rdi, [rbx + RQ.id + 8]
+    add rdi, 256
+    call sb_new
+    mov r14, rax
+    mov rdi, rax
+    SBL "zipline_request_"
+    SBM [rbx + RQ.id], [rbx + RQ.id + 8]
+    SBL "="
+    SBM r12, r13
+    SBL "; Max-Age=7200; Path="
+    SBM [rbx + RQ.path], [rbx + RQ.path + 8]
+    SBL "; HttpOnly; SameSite=Strict"
+    cmp qword [st_return_https], 0
+    je .first
+    SBL "; Secure"
+.first:
+    lea rdi, [h_set_cookie]
+    mov esi, h_set_cookie_len
+    mov rdx, [r14 + SB.ptr]
+    mov rcx, [r14 + SB.len]
+    call res_header
+    mov rdi, [rbx + RQ.id + 8]
+    add rdi, r13
+    add rdi, 256
+    call sb_new
+    mov r14, rax
+    mov rdi, rax
+    mov rsi, [rbx + RQ.id]
+    mov rdx, [rbx + RQ.id + 8]
+    mov rcx, r12
+    mov r8, r13
+    call request_cookie
+    lea rdi, [h_set_cookie]
+    mov esi, h_set_cookie_len
+    mov rdx, [r14 + SB.ptr]
+    mov rcx, [r14 + SB.len]
+    call res_header
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; translated(key, len): it becomes the page's error
+translated:
+    push rbx
+    push r12
+    sub rsp, 8
+    mov rbx, rdi
+    mov r12, rsi
+    call page_lang
+    mov rdi, rax
+    mov rsi, rbx
+    mov rdx, r12
+    mov rcx, -1
+    call i18n_get
+    mov [message], rax
+    mov [message + 8], rdx
+    add rsp, 8
+    pop r12
+    pop rbx
+    ret
+
+; request_page(rq): the page, with `message` and rq.status
+request_page:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rdi
+    CALL_API api_request_public, [rbx + RQ.slug], [rbx + RQ.slug + 8]
+    cmp rax, 400
+    jae .refused
+    mov rdi, [api_body + 8]
+    add rdi, [rbx + RQ.path + 8]
+    add rdi, 4096
+    call data_begin
+    mov rdi, [api_body]
+    mov rsi, [api_body + 8]
+    call splice
+    TEXT "path", [rbx + RQ.path], [rbx + RQ.path + 8]
+
+    ; locked: it has a password and this browser has no good token
+    lea rdi, [k_open]
+    mov esi, k_open_len
+    call reply_member
+    mov r12, rax                    ; open?
+    xor r13d, r13d                  ; locked
+    lea rdi, [k_protected_request]
+    mov esi, k_protected_request_len
+    call reply_member
+    test rax, rax
+    jz .unlocked
+    mov rdi, [rbx + RQ.token]
+    mov rsi, [rbx + RQ.token + 8]
+    lea rdx, [type_file_request]
+    mov ecx, type_file_request_len
+    mov r8, [rbx + RQ.id]
+    mov r9, [rbx + RQ.id + 8]
+    call access_ok
+    test eax, eax
+    jnz .unlocked
+    mov r13d, 1
+    TRUE "locked"
+    jmp .dated
+.unlocked:
+    test r12, r12
+    jz .dated
+    TRUE "uploadable"
+    mov edi, 64
+    call sb_new
+    mov r14, rax
+    mov rdi, rax
+    mov rsi, [st_max_file_size]
+    call bytes_text
+    TEXT "size", [r14 + SB.ptr], [r14 + SB.len]
+
+.dated:
+    ; "2026-01-31T13:45:00.000Z" as the pages write it
+    lea rdi, [k_expires_at]
+    mov esi, k_expires_at_len
+    call reply_member
+    test rax, rax
+    jz .paged
+    cmp rdx, 16
+    jb .paged
+    mov r14, rax
+    mov edi, 32
+    call sb_new
+    mov r15, rax
+    mov rdi, rax
+    SBM r14, 10
+    SBL " "
+    lea rsi, [r14 + 11]
+    mov edx, 5
+    call sb_put
+    SBL " UTC"
+    TEXT "date", [r15 + SB.ptr], [r15 + SB.len]
+
+.paged:
+    lea rdi, [q_page]
+    mov esi, q_page_len
+    call query_get
+    mov r14d, 1
+    test rax, rax
+    jz .current
+    mov rdi, rax
+    mov rsi, rdx
+    call parse_u64
+    test rax, rax
+    jle .current
+    mov r14, rax
+.current:
+    cmp r14, 1
+    jbe .next
+    lea r15, [r14 - 1]
+    NUMBER "prev", r15
+.next:
+    lea rdi, [k_files_pages]
+    mov esi, k_files_pages_len
+    call reply_member
+    test rax, rax
+    jz .sent
+    mov rdi, rax
+    mov rsi, rdx
+    call parse_u64
+    cmp r14, rax
+    jge .sent
+    lea r15, [r14 + 1]
+    NUMBER "next", r15
+.sent:
+    lea rdi, [q_sent]
+    mov esi, q_sent_len
+    call query_get
+    test rax, rax
+    jz .send
+    mov rdi, rax
+    mov rsi, rdx
+    call parse_u64
+    test rax, rax
+    jle .send
+    mov r14, rax
+    NUMBER "count", r14
+.send:
+    SEND_PAGE request, [rbx + RQ.status]
+    jmp .out
+.refused:
+    ERROR_PAGE rax, a_dashboard
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; page_request(slug, len): GET and POST <file requests route>/:slug
+FUNC page_request
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, RQ_size
+    mov r12, rdi
+    mov r13, rsi
+    call page_start
+    cmp qword [st_features_file_requests], 0
+    je .missing
+    mov rdi, r12
+    mov rsi, r13
+    call storable
+    test eax, eax
+    jz .missing
+    mov [rsp + RQ.slug], r12
+    mov [rsp + RQ.slug + 8], r13
+    xor eax, eax
+    mov [rsp + RQ.token], rax
+    mov [rsp + RQ.token + 8], rax
+    mov qword [rsp + RQ.status], 200
+    DBP 0, r12, r13
+    DBCALL db_text, sql_page_request, 1
+    test rax, rax
+    js .internal
+    jz .missing
+    mov r14, rax
+    mov r15, rdx
+    lea rdi, [rdx + 8]
+    call ralloc
+    mov rdi, rax
+    mov rsi, r14
+    mov rdx, r15
+    mov r14, rax
+    call mem_copy
+    mov [rsp + RQ.id], r14
+    mov [rsp + RQ.id + 8], r15
+    mov rdi, rsp
+    call request_path
+    mov rdi, rsp
+    call request_token_cookie
+    cmp qword [req_method_post], 0
+    je .show
+
+    ; files, or the password
+    lea rdi, [v_form_type]
+    mov esi, v_form_type_len
+    call content_type_is
+    test eax, eax
+    jnz .unlock
+    call same_origin
+    test eax, eax
+    jz .out
+    lea rdi, [h_request]
+    mov esi, h_request_len
+    mov rdx, [rsp + RQ.id]
+    mov rcx, [rsp + RQ.id + 8]
+    call http_override
+    mov qword [upload_form], 1
+    CALL_API api_upload
+    mov qword [upload_form], 0
+    cmp rax, 400
+    jae .failed
+    ; show how many arrived, on an address that can be loaded again
+    mov rdi, [req_arena]
+    mov rsi, [api_body]
+    mov rdx, [api_body + 8]
+    call json_parse
+    mov r14d, 1
+    test rax, rax
+    js .arrived
+    mov rdi, rax
+    STRING rsi, edx, "files"
+    call json_get
+    test rax, rax
+    jz .arrived
+    mov r14, [rax + JSON.len]
+.arrived:
+    mov rdi, [rsp + RQ.path + 8]
+    add rdi, 48
+    call sb_new
+    mov r15, rax
+    mov rdi, rax
+    SBM [rsp + RQ.path], [rsp + RQ.path + 8]
+    SBL "?sent="
+    mov rsi, r14
+    call sb_put_u64
+    mov rdi, [r15 + SB.ptr]
+    mov rsi, [r15 + SB.len]
+    call redirect
+    jmp .out
+.failed:
+    mov [rsp + RQ.status], rax
+    jmp .show
+
+.unlock:
+    call form_post
+    test eax, eax
+    jz .out
+    FIELD f_password
+    test rdx, rdx
+    jnz .typed
+    lea rdi, [k_password_required]
+    mov esi, k_password_required_len
+    call translated
+    mov qword [rsp + RQ.status], 400
+    jmp .show
+.typed:
+    mov r14, rax
+    mov r15, rdx
+    ; the same count as POST /api/file-request/:id
+    mov edi, 9
+    mov esi, 10
+    mov edx, 1
+    xor ecx, ecx
+    call rate_check
+    test eax, eax
+    jz .slow
+    mov rdi, r12
+    mov rsi, r13
+    mov rdx, r14
+    mov rcx, r15
+    call unlock_request
+    test rax, rax
+    jz .wrong
+    mov rsi, rax
+    mov rdi, rsp
+    call set_request_cookies
+    mov rdi, [rsp + RQ.path]
+    mov rsi, [rsp + RQ.path + 8]
+    call redirect
+    jmp .out
+.wrong:
+    cmp ecx, 9000
+    je .internal
+    mov qword [rsp + RQ.status], 403
+    cmp ecx, 3005
+    jne .show                       ; closed: the page says so itself
+    lea rdi, [k_password_invalid]
+    mov esi, k_password_invalid_len
+    call translated
+    jmp .show
+.slow:
+    call reset_response
+    lea rax, [m_slow_down]
+    mov [message], rax
+    mov qword [message + 8], m_slow_down_len
+    mov qword [rsp + RQ.status], 429
+.show:
+    mov rdi, rsp
+    call request_page
+    jmp .out
+.missing:
+    call not_found
+    jmp .out
+.internal:
+    call api_internal
+.out:
+    add rsp, RQ_size
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret

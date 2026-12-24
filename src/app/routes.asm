@@ -22,9 +22,13 @@ extern db_ping, db_arena_ready, db_exec, db_q, db_params, cfg_db_enabled
 extern st_healthcheck, st_robots, st_files_route, st_urls_route
 extern api_setup_get, api_setup_post, api_login, api_logout, api_user_get
 extern api_token_get, api_token_patch, api_sessions_get, api_sessions_delete
-extern api_upload, api_file_password
+extern api_upload, api_upload_partial, api_file_password
 extern api_urls_create, api_urls_list, api_url_get, api_url_patch, api_url_delete
 extern api_url_password, urls_route
+extern api_requests_list, api_requests_create, api_requests_patch, api_requests_delete
+extern api_request_public, api_request_password
+extern api_request_export, api_request_public_export
+extern page_request, st_file_requests_route
 extern raw_serve, files_route, view_file, view_url
 extern api_folders_list, api_folders_create, api_folder_get, api_folder_put
 extern api_folder_patch, api_folder_delete
@@ -36,6 +40,8 @@ extern api_settings_get, api_settings_patch
 extern api_instance_stats, api_public_folder
 extern api_clear_temp, api_zeros_list, api_zeros_clear, api_requery_size, api_thumbnails
 extern api_server_public, api_server_web, api_themes, api_server_status, api_version
+extern api_folder_export, api_export_list, api_export_create, api_export_delete
+extern api_incomplete_list, api_incomplete_delete
 extern api_files_list, api_recent, api_stats, api_file_get, api_file_patch
 extern api_file_raw, api_file_delete, api_files_bulk_patch, api_files_bulk_delete, api_user_patch
 
@@ -82,16 +88,22 @@ table:
     ROUTE M_GET,    "/api/user",                   api_user_get
     ROUTE M_PATCH,  "/api/user",                   api_user_patch
     ROUTE M_GET,    "/api/user/recent",            api_recent
+    ROUTE M_GET,    "/api/user/export",            api_export_list
+    ROUTE M_POST,   "/api/user/export",            api_export_create
+    ROUTE M_DELETE, "/api/user/export",            api_export_delete
     ROUTE M_GET,    "/api/user/stats",             api_stats
     ROUTE M_GET,    "/api/user/files",             api_files_list
     ROUTE M_PATCH,  "/api/user/files/transaction", api_files_bulk_patch
     ROUTE M_DELETE, "/api/user/files/transaction", api_files_bulk_delete
+    ROUTE M_GET,    "/api/user/files/incomplete",  api_incomplete_list
+    ROUTE M_DELETE, "/api/user/files/incomplete",  api_incomplete_delete
     ROUTE M_GET,    "/api/user/files/:",           api_file_get
     ROUTE M_GET,    "/api/user/files/:/raw",       api_file_raw
     ROUTE M_PATCH,  "/api/user/files/:",           api_file_patch
     ROUTE M_DELETE, "/api/user/files/:",           api_file_delete
     ROUTE M_GET,    "/api/user/folders",           api_folders_list
     ROUTE M_POST,   "/api/user/folders",           api_folders_create
+    ROUTE M_GET,    "/api/user/folders/:/export",  api_folder_export
     ROUTE M_GET,    "/api/user/folders/:",         api_folder_get
     ROUTE M_PUT,    "/api/user/folders/:",         api_folder_put
     ROUTE M_PATCH,  "/api/user/folders/:",         api_folder_patch
@@ -101,6 +113,11 @@ table:
     ROUTE M_GET,    "/api/user/tags/:",            api_tag_get
     ROUTE M_PATCH,  "/api/user/tags/:",            api_tag_patch
     ROUTE M_DELETE, "/api/user/tags/:",            api_tag_delete
+    ROUTE M_GET,    "/api/user/file-requests",     api_requests_list
+    ROUTE M_POST,   "/api/user/file-requests",     api_requests_create
+    ROUTE M_GET,    "/api/user/file-requests/:/export", api_request_export
+    ROUTE M_PATCH,  "/api/user/file-requests/:",   api_requests_patch
+    ROUTE M_DELETE, "/api/user/file-requests/:",   api_requests_delete
     ROUTE M_GET,    "/api/user/activity",          api_activity
     ROUTE M_GET,    "/api/user/avatar",            api_avatar
     ROUTE M_GET,    "/api/users",                  api_users_list
@@ -128,12 +145,16 @@ table:
     ROUTE M_DELETE, "/api/server/clear_zeros",     api_zeros_clear
     ROUTE M_POST,   "/api/server/requery_size",    api_requery_size
     ROUTE M_POST,   "/api/server/thumbnails",      api_thumbnails
+    ROUTE M_GET,    "/api/file-request/:/export",   api_request_public_export
+    ROUTE M_GET,    "/api/file-request/:",         api_request_public
+    ROUTE M_POST,   "/api/file-request/:",         api_request_password
     ROUTE M_GET,    "/api/server/folder/:",        api_public_folder
     ROUTE M_GET,    "/api/user/token",             api_token_get
     ROUTE M_PATCH,  "/api/user/token",             api_token_patch
     ROUTE M_GET,    "/api/user/sessions",          api_sessions_get
     ROUTE M_DELETE, "/api/user/sessions",          api_sessions_delete
     ROUTE M_POST,   "/api/upload",                 api_upload
+    ROUTE M_POST,   "/api/upload/partial",         api_upload_partial
     ROUTE M_GET,    "/api/user/urls",              api_urls_list
     ROUTE M_POST,   "/api/user/urls",              api_urls_create
     ROUTE M_GET,    "/api/user/urls/:",            api_url_get
@@ -522,6 +543,18 @@ FUNC route
 
     ; the configurable routes of files and short URLs
 .public:
+    ; "<file requests route>/<id or vanity>", which also takes the page's forms
+    cmp qword [st_file_requests_route + 8], 1
+    jbe .files_and_urls
+    test qword [method], M_GET | M_POST
+    jz .files_and_urls
+    mov rdi, [st_file_requests_route]
+    mov rsi, [st_file_requests_route + 8]
+    call prefixed
+    lea rbx, [page_request]
+    test eax, eax
+    jnz .call
+.files_and_urls:
     cmp qword [method], M_GET
     jne .missing
     call shared_root

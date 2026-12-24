@@ -14,8 +14,8 @@ server and works without JavaScript; a small script adds drag and drop, copy but
 confirmations. It has upstream's 13 languages, its built-in themes (plus `./themes/*.theme.json`) and
 the PWA manifest.
 
-Phase 6 is partly done: its API routes below work and match upstream's in side-by-side tests, but the
-dashboard has no pages for them yet.
+Phase 6 is partly done: its API routes below work and match upstream's in side-by-side tests, but
+apart from the public page of a file request, the dashboard has no pages for them yet.
 
 | Works | Routes |
 | --- | --- |
@@ -25,10 +25,13 @@ dashboard has no pages for them yet.
 | First setup, login with password (and TOTP for accounts that already have it), logout | `/api/setup`, `/api/auth/login`, `/api/auth/logout` |
 | Current user, API token, sessions | `/api/user`, `/api/user/token`, `/api/user/sessions` |
 | Uploads with upstream's `x-zipline-*` headers and quotas | `POST /api/upload` |
+| Chunked uploads, and the records they leave | `POST /api/upload/partial`, `/api/user/files/incomplete` |
+| ZIP downloads of a folder, or of all your files | `/api/user/folders/:id/export`, `/api/user/export` |
 | Downloads with ranges, passwords, expiry and view limits | `/raw/:id`, `/u/:id`, `/r/:id` |
 | Short URLs with vanity names, passwords and view limits | `/api/user/urls`, `/go/:id` |
 | Password forms for protected files and URLs | `/view/:id`, `/view/url/:id` |
 | Healthcheck and robots.txt | `/api/healthcheck`, `/robots.txt` |
+| File requests: links that let others send you files, with password, limits and a public page | `/api/user/file-requests`, `/api/file-request/:id`, `/request/:id` |
 | Folders (also public ones) and tags | `/api/user/folders`, `/api/user/tags`, `/api/server/folder/:id` |
 | Users, quotas, invites, registration | `/api/users`, `/api/auth/invites`, `/api/auth/register` |
 | Server settings, applied without a restart | `/api/server/settings` |
@@ -38,23 +41,24 @@ dashboard has no pages for them yet.
 | Clean-up actions | `/api/server/clear_temp`, `clear_zeros`, `requery_size` |
 
 Scheduled tasks remove expired and viewed-out files, used-up invites and orphaned thumbnails, and record
-statistics. API routes are rate limited as upstream's are, which is on by default.
+statistics. API routes are rate limited as upstream's are, which is on by default, and the password
+forms count against the same limits.
 
 It runs on upstream's database: it creates it if needed and applies upstream's migrations, adopting a
 Prisma-era database as upstream does. Password hashes, API tokens and encrypted values are in
 upstream's formats.
 
-It has had no security review. Keys and passwords are not wiped from memory after use. **The dashboard's
-sign-in form and the password forms of protected files and URLs are not rate limited, so nothing slows
-down password guessing there.** Only the API routes are.
+It has had no security review. Keys and passwords are not wiped from memory after use.
 
 ## Known differences from upstream
 
 Not built yet:
 
 - Dashboard pages for folders, tags, users, invites, settings and statistics.
-- File requests, chunked uploads, ZIP and server exports, v3/v4 import, `ctl` commands, the OpenAPI
-  file, turning two-factor codes on or off.
+- Dashboard pages for creating and managing file requests (use the API).
+- The server export, v3/v4 import, `ctl` commands, the OpenAPI file, turning two-factor codes on or
+  off.
+- The dashboard's upload page does not send files in chunks.
 - Thumbnails, image compression, GPS removal (uploads keep their metadata), webhooks, S3, OAuth,
   passkeys, Discord component layouts.
 - `/api/version` answers `6001`: there is no way to ask GitHub yet.
@@ -67,6 +71,14 @@ Different on purpose, or simpler:
   language are kept in cookies, and dates are shown in UTC.
 - A file over the size limit is refused with `E5001` and the limit. Upstream answers "no files".
 - Invalid request bodies get `E1000` without upstream's list of issues.
+- ZIP exports store files without compressing them. An export of a very large number of files fails,
+  as their list has to fit in 4 MB.
+- An export of all your files is built before the request for it is answered, not in the background,
+  and its download takes no ranges.
+- A chunked upload is complete as soon as its last chunk is answered. Upstream assembles it
+  afterwards. With `CHUNKS_ENABLED=false` the first chunk is refused.
+- A file request's Discord preview cannot use component layouts, which are refused, and its public
+  page has none at all. That page's own texts are in English only, as upstream's are.
 - Login cookies are this server's own format, so users sign in again when switching.
 - The client name of a session comes from a much shorter list of browsers.
 - Random-word file names use the whole word list, and date names are in UTC.

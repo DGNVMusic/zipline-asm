@@ -33,6 +33,8 @@ struc RES
     .file_fd   resq 1           ; >= 0: the body is a slice of this file
     .file_off  resq 1
     .file_len  resq 1
+    .stream    resq 1           ; not 0: (socket, arg) -> 0 | -errno writes the
+    .stream_arg resq 1          ; body, which is .file_len bytes long
 endstruc
 
 %define RES_EXTRA_MAX 8192

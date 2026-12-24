@@ -26,6 +26,7 @@
 %define SYS_fsync           74
 %define SYS_newfstatat      262
 %define SYS_mkdirat         258
+%define SYS_renameat      264
 %define SYS_unlinkat        263
 %define SYS_linkat          265
 %define SYS_shutdown        48

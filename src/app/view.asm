@@ -34,6 +34,7 @@ LSTR v_true, "true"
 LSTR thumbnail_prefix, ".thumbnail"
 LSTR t_protected, "Password required"
 LSTR m_wrong, "Incorrect password."
+LSTR m_slow, "Too many attempts. Wait a moment and try again."
 page_head: db '<!doctype html><html lang="en"><head><meta charset="utf-8">'
     db '<meta name="viewport" content="width=device-width,initial-scale=1">'
     db '<meta name="robots" content="noindex,nofollow">'
@@ -199,6 +200,13 @@ ask_again:
     mov edx, 403
     jmp password_page
 
+; slow_down(): over the rate limit; replaces the API's reply rate_check made
+slow_down:
+    lea rdi, [m_slow]
+    mov esi, m_slow_len
+    mov edx, 429
+    jmp password_page
+
 ; form_password() -> rax = the posted password, trimmed | 0, rdx
 ; rax = -1 when a reply has been made already.
 form_password:
@@ -344,6 +352,8 @@ FUNC view_file
     jz .wrong
     mov r14, rax
     mov r15, rdx
+    ; the same count as POST /api/user/files/:id/password
+    RATE 5, 2, 1, 0, .limited
     CELL rdi, rsi, F_ID
     mov rdx, r14
     mov rcx, r15
@@ -400,6 +410,9 @@ FUNC view_file
     jmp .out
 .wrong:
     call ask_again
+    jmp .out
+.limited:
+    call slow_down
     jmp .out
 .missing:
     call not_found
@@ -460,8 +473,12 @@ FUNC view_url
     je .out
     test rax, rax
     jz .wrong
-    mov rcx, rdx
-    mov rdx, rax
+    mov r12, rax
+    mov r13, rdx
+    ; the same count as POST /api/user/urls/:id/password
+    RATE 4, 2, 1, 0, .limited
+    mov rdx, r12
+    mov rcx, r13
     mov rdi, r14
     mov rsi, r15
     call check_url_password
@@ -480,6 +497,9 @@ FUNC view_url
     je .internal
 .wrong:
     call ask_again
+    jmp .out
+.limited:
+    call slow_down
     jmp .out
 .missing:
     call not_found

@@ -21,6 +21,11 @@ extern st_tampered, error_extra
 extern token_create, random_chars, time_now_ms, parse_iso_date, parse_duration
 extern client_valid, reply_text
 
+; what a handler that runs an endpoint has found the caller may see: "grant" in $1
+global ep_grant
+section .bss align=8
+ep_grant: resq 2
+
 %define D_FLAGS   0
 %define D_LOG     8
 %define D_LOG_LEN 16
@@ -303,6 +308,7 @@ build:
     add rax, [st_files_route + 8]
     add rax, [st_file_requests_route + 8]
     add rax, [st_tampered + 8]
+    add rax, [ep_grant + 8]
     lea rax, [rax + rax * 2]
     lea rdi, [rax + rax + 8192]     ; every byte might be escaped
     call sb_new
@@ -341,6 +347,10 @@ build:
 .route:
     SMEMBER "fr", [st_files_route], rbx
     SMEMBER "rr", [st_file_requests_route], [st_file_requests_route + 8]
+    cmp qword [ep_grant + 8], 0
+    je .no_grant
+    SMEMBER "grant", [ep_grant], [ep_grant + 8]
+.no_grant:
 
     mov rax, [r14 + D_FLAGS]
     and eax, A_MASK

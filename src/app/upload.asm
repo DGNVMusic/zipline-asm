@@ -1,5 +1,6 @@
-; POST /api/upload (src/server/routes/api/upload/index.ts and
-; src/lib/uploader/parseHeaders.ts).
+; POST /api/upload and /api/upload/partial (src/server/routes/api/upload/ and
+; src/lib/uploader/parseHeaders.ts). A chunked upload sends one file over several
+; requests; app/partial.asm remembers it between them.
 
 %include "macros.inc"
 %include "structs.inc"
@@ -24,7 +25,11 @@ extern st_max_file_size, st_default_expiration, st_max_expiration
 extern st_default_format, st_disabled_types, st_disabled_default, st_disabled_ext
 extern st_assume_mimetypes, st_max_files, st_extensionless, st_files_route
 extern st_urls_route, st_temp_dir, st_datasource_dir, st_return_https
-extern st_default_domain
+extern st_default_domain, rate_global
+extern fr_on, fr_id, fr_folder, fr_options, fr_info, fr_load, fr_hold, fr_takes, fr_room, fr_tag
+extern utf8_valid, st_chunks_enabled, client_address
+extern partial_hash, partial_claim, partial_begin, partial_claimed, partial_length, partial_chunks
+extern partial_path, partial_advance, partial_wait, partial_end, partial_reserved
 
 %define FILES_CAP   1000        ; per request
 %define NAME_BYTES  255
@@ -32,7 +37,7 @@ extern st_default_domain
 %define ATTEMPTS    1000
 %define DOMAIN_MAX  1024        ; a longer Host header is not one
 %define TEXT_MAX    (4 << 20)   ; a text typed into the dashboard
-%define FIELD_MAX   1024
+%define FIELD_MAX   4096
 
 struc FILE
     .filename resq 2            ; as sent
@@ -75,6 +80,8 @@ LSTR h_extless, "x-zipline-extensionless"
 LSTR h_preview, "x-zipline-discord-preview-mode"
 LSTR h_embed, "x-zipline-discord-component-embed"
 LSTR h_folder, "x-zipline-folder"
+LSTR h_uname, "x-zipline-uploader-name"
+LSTR h_unote, "x-zipline-uploader-note"
 LSTR h_filename, "x-zipline-filename"
 LSTR h_extension, "x-zipline-file-extension"
 LSTR h_domain, "x-zipline-domain"
@@ -104,6 +111,17 @@ LSTR m_in_use, "file with the same name already exists"
 LSTR m_invalid_name, "invalid file name"
 LSTR m_reserved, "file name uses a reserved prefix"
 LSTR m_bad_partial, "bad options, receieved: partial upload"
+LSTR h_pname, "x-zipline-p-filename"
+LSTR h_ptype, "x-zipline-p-content-type"
+LSTR h_plast, "x-zipline-p-lastchunk"
+LSTR h_plength, "x-zipline-p-content-length"
+LSTR h_ptoken, "x-zipline-p-token"
+LSTR v_bytes, "bytes "
+LSTR m_token, "Partial upload token is invalid, expired, or already used"
+LSTR m_too_many, "Too many active partial uploads"
+LSTR m_no_chunks, "Chunks are not enabled"
+LSTR t_user, "user:"
+LSTR t_anonymous, "anonymous:file-request:"
 LSTR p_option, "x-zipline-"
 LSTR f_text, "text"
 LSTR f_ext, "ext"
@@ -122,9 +140,15 @@ SQL sql_in_use, `SELECT 1 WHERE EXISTS (SELECT 1 FROM "File" WHERE "name" = $1 `
     `OR ($3::boolean AND position('.' in $1) = 0 AND split_part("name", '.', 1) = $1)) `, \
     `OR ($4::boolean AND EXISTS (SELECT 1 FROM "Url" WHERE "code" IN ($1, $2) OR "vanity" IN ($1, $2)))`
 SQL sql_insert, `INSERT INTO "File" ("id", "updatedAt", "userId", "folderId", "name", "type", "size", `, \
-    `"originalName", "password", "deletesAt", "maxViews", "discordPreviewMode") `, \
-    `VALUES ($1, now(), $2, $3, $4, $5, $6, $7, $8, to_timestamp($9::float8 / 1000), $10, $11)`
+    `"originalName", "password", "deletesAt", "maxViews", "discordPreviewMode", `, \
+    `"fileRequestId", "anonymous", "uploaderName", "uploaderNote") `, \
+    `VALUES ($1, now(), $2, $3, $4, $5, $6, $7, $8, to_timestamp($9::float8 / 1000), $10, $11, `, \
+    `$12, $13::boolean, $14, $15)`
 SQL sql_delete, `DELETE FROM "File" WHERE "id" = $1`
+SQL sql_incomplete, `INSERT INTO "IncompleteFile" ("id", "updatedAt", "status", "chunksTotal", `, \
+    `"chunksComplete", "metadata", "userId") VALUES ($1, now(), 'COMPLETE', $2::int, $2::int, `, \
+    `jsonb_build_object('file', jsonb_build_object('filename', $3::text, 'type', $4::text, `, \
+    `'id', $5::text)), $6)`
 
 section .bss align=8
 ; options from the request headers
@@ -142,6 +166,26 @@ o_folder:    resq 2
 o_filename:  resq 2
 o_ext:       resq 2
 o_domain:    resq 2
+
+fr_header:   resq 2             ; x-zipline-file-request, pointer 0: none
+up_name:     resq 2             ; who says they sent it, pointer 0: nobody
+up_note:     resq 2
+
+; a chunked upload
+partial_on:  resq 1             ; 1: this request is /api/upload/partial
+p_present:   resq 1             ; a content-range was sent
+p_start:     resq 1
+p_end:       resq 1             ; the last byte of this chunk
+p_total:     resq 1
+p_length:    resq 1             ; x-zipline-p-content-length, -1: not a number
+p_last:      resq 1
+p_filename:  resq 2
+p_type:      resq 2
+p_token:     resq 2             ; for the next chunk
+skip_type:   resq 1             ; a chunk whose type does not matter yet
+signed_id:   resq 2             ; who asks, before a file request's owner takes over
+keys:        resb 128           ; hashes: actor, folder, request, owner
+reserving:   resb 32
 
 global upload_form
 upload_form: resq 1             ; 1: the dashboard's form, not an API client
@@ -349,6 +393,7 @@ one_of:
 
 section .data
 align 8
+range_cap: dq 1 << 52               ; as far as JavaScript counts exactly
 formats:
     dq v_random, v_random_len, v_uuid, v_uuid_len, v_date_format, v_date_format_len
     dq v_name, v_name_len, v_gfycat, v_gfycat_len, v_words, v_words_len
@@ -356,6 +401,64 @@ compress_types:
     dq v_jpg, v_jpg_len, v_jpeg, v_jpeg_len, v_png, v_png_len
     dq v_webp, v_webp_len, v_jxl, v_jxl_len
 section .text
+
+; uploader_text(ptr, len, characters) -> rax = the text, trimmed and cut short
+; | 0 when nothing is left | -1 when it cannot be read; rdx = its length
+; A header is percent-encoded; a form's field is as typed.
+uploader_text:
+    push rbx
+    push r12
+    push r13
+    mov r13, rdx
+    cmp qword [upload_form], 0
+    jne .typed
+    call decode_component
+    test rax, rax
+    jz .bad
+    mov rdi, rax
+    mov rsi, rdx
+.typed:
+    call trim
+    mov rbx, rax
+    mov r12, rdx
+    test r12, r12
+    jz .none
+    mov rdi, rbx
+    mov rsi, r12
+    call utf8_valid
+    test eax, eax
+    jz .bad
+    xor ecx, ecx                    ; bytes
+.character:
+    cmp rcx, r12
+    jae .fits
+    movzx eax, byte [rbx + rcx]
+    test al, al
+    jz .bad
+    and al, 0xc0
+    cmp al, 0x80
+    je .continued
+    test r13, r13
+    jz .fits                        ; full
+    dec r13
+.continued:
+    inc rcx
+    jmp .character
+.fits:
+    mov rax, rbx
+    mov rdx, rcx
+    jmp .out
+.none:
+    xor eax, eax
+    xor edx, edx
+    jmp .out
+.bad:
+    mov rax, -1
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
 
 ; percent_ok(ptr, len) -> 0 ok | 1 not a number | 2 out of range
 ; Accepts what Number() would for ordinary input: digits with a decimal part.
@@ -701,6 +804,38 @@ parse_options:
     mov [o_folder], rax
     mov [o_folder + 8], rdx
 .filename:
+    ; who the sender says they are, for a file request
+    mov qword [up_name], 0
+    mov qword [up_name + 8], 0
+    mov qword [up_note], 0
+    mov qword [up_note + 8], 0
+    cmp qword [fr_header], 0
+    je .chosen_name
+    HEADER h_uname, .note
+    mov rdi, rax
+    mov rsi, rdx
+    mov edx, 120
+    call uploader_text
+    cmp rax, -1
+    je .bad_uname
+    mov [up_name], rax
+    mov [up_name + 8], rdx
+.note:
+    HEADER h_unote, .chosen_name
+    mov rdi, rax
+    mov rsi, rdx
+    mov edx, 500
+    call uploader_text
+    cmp rax, -1
+    je .bad_unote
+    mov [up_note], rax
+    mov [up_note + 8], rdx
+    jmp .chosen_name
+.bad_uname:
+    BAD h_uname, "Invalid URL-encoded uploader name"
+.bad_unote:
+    BAD h_unote, "Invalid URL-encoded uploader note"
+.chosen_name:
     HEADER h_filename, .extension
     mov rdi, rax
     mov rsi, rdx
@@ -777,13 +912,69 @@ parse_options:
     mov [o_domain], rax
     mov [o_domain + 8], rdx
 .range:
-    ; chunked uploads have their own route
+    mov qword [p_present], 0
     HEADER h_range, .ok
-    mov edi, 1001
-    lea rsi, [m_bad_partial]
-    mov edx, m_bad_partial_len
-    call api_error_msg
-    jmp .failed
+    mov rdi, rax
+    mov rsi, rdx
+    call parse_range
+    test eax, eax
+    jz .bad_range
+    mov qword [p_present], 1
+    xor eax, eax
+    mov [p_filename], rax
+    mov [p_type], rax
+    mov [p_type + 8], rax
+    mov [p_last], rax
+    mov qword [p_length], -1
+    ; absent reads as "", which is no file name
+    xor r12d, r12d
+    xor r13d, r13d
+    HEADER h_pname, .pname
+    mov rdi, rax
+    mov rsi, rdx
+    call decode_component
+    test rax, rax
+    jz .bad_pname_encoding
+    mov r12, rax
+    mov r13, rdx
+.pname:
+    mov rdi, r12
+    mov rsi, r13
+    test rdi, rdi
+    jz .bad_pname
+    call sanitize_filename
+    test eax, eax
+    jz .bad_pname
+    mov [p_filename], r12
+    mov [p_filename + 8], r13
+    HEADER h_ptype, .plast
+    mov rdi, rax
+    mov rsi, rdx
+    call latin1
+    mov [p_type], rax
+    mov [p_type + 8], rdx
+.plast:
+    HEADER h_plast, .plength
+    mov r12, rax
+    mov r13, rdx
+    IS v_true
+    jz .plength
+    mov qword [p_last], 1
+.plength:
+    HEADER h_plength, .ok
+    mov rdi, rax
+    mov rsi, rdx
+    call parse_u64
+    test rax, rax
+    js .ok
+    mov [p_length], rax
+    jmp .ok
+.bad_range:
+    BAD h_range, "Invalid content-range"
+.bad_pname_encoding:
+    BAD h_pname, "Invalid URL-encoded filename"
+.bad_pname:
+    BAD h_pname, "Invalid filename"
 .ok:
     mov eax, 1
     jmp .out
@@ -792,6 +983,84 @@ parse_options:
 .out:
     pop r15
     pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; range_number(ptr, end) -> rax = the digits at ptr as a number | -1, rdi = where
+; they stop
+range_number:
+    xor eax, eax
+    mov rcx, rdi
+.digit:
+    cmp rdi, rsi
+    jae .done
+    movzx edx, byte [rdi]
+    sub edx, '0'
+    cmp edx, 9
+    ja .done
+    imul rax, rax, 10
+    add rax, rdx
+    inc rdi
+    cmp rax, [range_cap]
+    jbe .digit
+    mov rax, -1
+.done:
+    cmp rdi, rcx
+    jne .out
+    mov rax, -1
+.out:
+    ret
+
+; parse_range(ptr, len) -> 1 | 0: "bytes <start>-<end>/<total>" into p_*
+parse_range:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    lea r13, [rdi + rsi]
+    cmp rsi, v_bytes_len
+    jb .numbers
+    mov esi, v_bytes_len
+    lea rdx, [v_bytes]
+    mov ecx, v_bytes_len
+    call mem_eq
+    test eax, eax
+    jz .numbers
+    add r12, v_bytes_len
+.numbers:
+    mov rdi, r12
+    mov rsi, r13
+    call range_number
+    cmp rax, -1
+    je .no
+    mov [p_start], rax
+    cmp rdi, r13
+    jae .no
+    cmp byte [rdi], '-'
+    jne .no
+    inc rdi
+    call range_number
+    cmp rax, -1
+    je .no
+    mov [p_end], rax
+    cmp rdi, r13
+    jae .no
+    cmp byte [rdi], '/'
+    jne .no
+    inc rdi
+    call range_number
+    cmp rax, -1
+    je .no
+    mov [p_total], rax
+    cmp rdi, r13
+    jne .no
+    mov eax, 1
+    jmp .out
+.no:
+    xor eax, eax
+.out:
     pop r13
     pop r12
     pop rbx
@@ -927,10 +1196,13 @@ file_error:
     call sb_new
     mov r15, rax
     mov rdi, rax
+    cmp qword [partial_on], 0
+    jne .message
     SBL "file["
     mov rsi, r12
     call sb_put_u64
     SBL "]: "
+.message:
     SBM r13, r14
     mov rdi, rbx
     mov rsi, [r15 + SB.ptr]
@@ -1424,6 +1696,8 @@ inspect_files:
     mov r13, rdx
     mov qword [r15 + FILE.assumed], 1
 .typed:
+    cmp qword [skip_type], 0
+    jne .allowed
     mov rdi, r12
     mov rsi, r13
     call disabled_type
@@ -1482,6 +1756,12 @@ inspect_files:
     mov eax, 1
     jmp .out
 .extension_disabled:
+    cmp qword [partial_on], 0
+    je .name_it
+    mov edi, 1006
+    call api_error
+    jmp .failed
+.name_it:
     mov rdi, [r15 + FILE.ext + 8]
     add rdi, 64
     call sb_new
@@ -1526,6 +1806,19 @@ inspect_files:
     ret
 
 ; ------------------------------------------------------------------ quota ---
+
+; owner_reserved() -> rax = bytes, rdx = files the owner's unfinished uploads hold
+owner_reserved:
+    sub rsp, 8
+    mov rdi, [user + USER.id]
+    mov rsi, [user + USER.id_len]
+    lea rdx, [reserving]
+    call partial_hash
+    xor edi, edi
+    lea rsi, [reserving]
+    call partial_reserved
+    add rsp, 8
+    ret
 
 ; check_quota(lock) -> 1 | 0 with the error replied
 ; lock = 1 inside the upload transaction, where the user row is held.
@@ -1576,6 +1869,8 @@ check_quota:
     inc rcx
     jmp .sum
 .summed:
+    call owner_reserved
+    add r14, rax
     mov rdi, [r12 + ROW_CELLS + CELL_SIZE]
     mov rsi, [r12 + ROW_CELLS + CELL_SIZE + 8]
     xor eax, eax
@@ -1604,6 +1899,8 @@ check_quota:
     js .internal
     add rax, [file_count]
     mov r14, rax
+    call owner_reserved
+    add r14, rdx
     mov rdi, [r12 + ROW_CELLS + 2 * CELL_SIZE]
     mov rsi, [r12 + ROW_CELLS + 2 * CELL_SIZE + 8]
     xor eax, eax
@@ -1822,6 +2119,106 @@ choose_name:
     pop rbx
     ret
 
+; apply_request(): what a file request decides, over what the headers asked for
+apply_request:
+    cmp qword [fr_on], 0
+    je .out
+    xor eax, eax
+    mov [o_filename], rax
+    mov [o_ext], rax
+    mov [o_ext + 8], rax
+    mov [o_domain], rax
+    mov [o_preview], rax
+    mov [o_preview + 8], rax
+    mov rax, [fr_folder]
+    mov [o_folder], rax
+    mov rax, [fr_folder + 8]
+    mov [o_folder + 8], rax
+    xor eax, eax
+    cmp qword [fr_info], 0
+    jne .options
+    mov [up_name], rax
+    mov [up_name + 8], rax
+    mov [up_note], rax
+    mov [up_note + 8], rax
+.options:
+    cmp qword [fr_options], 0
+    jne .out
+    mov [o_compress], rax
+    mov [o_password], rax
+    mov [o_views], rax
+    mov [o_extless], rax
+    mov [o_deletes], rax
+    mov rax, [st_default_format]
+    mov [o_format], rax
+    mov rax, [st_default_format + 8]
+    mov [o_format + 8], rax
+    mov rax, [st_default_expiration]
+    test rax, rax
+    jz .out
+    add rax, [now_ms]
+    mov qword [o_deletes], 2
+    mov [o_deletes_ms], rax
+.out:
+    ret
+
+; request_allows() -> 1 | 0 with the error replied: inside the transaction
+request_allows:
+    push rbx
+    push r12
+    push r13
+    call fr_hold
+    test eax, eax
+    jnz .error
+    xor ebx, ebx                    ; index
+    xor r12d, r12d                  ; bytes
+.file:
+    cmp rbx, [file_count]
+    jae .room
+    FILE_AT r13, rbx
+    add r12, [r13 + FILE.size]
+    mov rdi, [r13 + FILE.mime]
+    mov rsi, [r13 + FILE.mime + 8]
+    mov rdx, [r13 + FILE.filename]
+    mov rcx, [r13 + FILE.filename + 8]
+    call fr_takes
+    test eax, eax
+    jnz .error
+    inc rbx
+    jmp .file
+.room:
+    mov rdi, [fr_id]
+    mov rsi, [fr_id + 8]
+    lea rdx, [reserving]
+    call partial_hash
+    mov edi, 1
+    lea rsi, [reserving]
+    call partial_reserved
+    add r12, rax
+    mov rdi, [file_count]
+    add rdi, rdx
+    mov rsi, r12
+    call fr_room
+    test eax, eax
+    jnz .error
+    mov eax, 1
+    jmp .out
+.error:
+    cmp eax, 9000
+    je .internal
+    mov edi, eax
+    call api_error
+    xor eax, eax
+    jmp .out
+.internal:
+    call api_internal
+    xor eax, eax
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 ; insert_files() -> 1 | 0 with the error replied
 ; One transaction: names are chosen under a lock on the File table.
 insert_files:
@@ -1836,6 +2233,12 @@ insert_files:
     DBCALL db_script, sql_lock, 0
     test rax, rax
     jnz .abort_internal
+    cmp qword [fr_on], 0
+    je .quota
+    call request_allows
+    test eax, eax
+    jz .abort
+.quota:
     mov edi, 1
     call check_quota
     test eax, eax
@@ -1901,9 +2304,51 @@ insert_files:
     DBP 9, r13, rax
 .no_views:
     DBP 10, [o_preview], [o_preview + 8]
-    DBCALL db_exec, sql_insert, 11
+    mov qword [db_params + 11 * 16], 0
+    DBPS 12, "f"
+    mov qword [db_params + 13 * 16], 0
+    mov qword [db_params + 14 * 16], 0
+    cmp qword [fr_on], 0
+    je .store_row
+    DBP 11, [fr_id], [fr_id + 8]
+    DBPS 12, "t"
+    DBP 13, [up_name], [up_name + 8]
+    DBP 14, [up_note], [up_note + 8]
+.store_row:
+    DBCALL db_exec, sql_insert, 15
     test rax, rax
     jnz .abort_internal
+    cmp qword [fr_on], 0
+    je .stored_row
+    mov rdi, [r12 + FILE.id]
+    mov esi, 24
+    call fr_tag
+    test rax, rax
+    jnz .abort_internal
+.stored_row:
+    cmp qword [partial_on], 0
+    je .recorded
+    mov edi, 24
+    call ralloc
+    mov r13, rax
+    mov rdi, rax
+    call make_cuid
+    call partial_chunks
+    mov rsi, rax
+    lea rdi, [number]
+    call fmt_u64
+    lea rcx, [number]
+    sub rax, rcx
+    DBP 1, rcx, rax
+    DBP 0, r13, 24
+    DBP 2, [r12 + FILE.name], [r12 + FILE.name + 8]
+    DBP 3, [r12 + FILE.mime], [r12 + FILE.mime + 8]
+    DBP 4, [r12 + FILE.id], 24
+    DBP 5, [user + USER.id], [user + USER.id_len]
+    DBCALL db_exec, sql_incomplete, 6
+    test rax, rax
+    jnz .abort_internal
+.recorded:
     mov qword [r12 + FILE.inserted], 1
     inc rbx
     jmp .file
@@ -2269,7 +2714,13 @@ respond:
     call json_escape
     pop rbx
     pop rbx
+    cmp qword [partial_on], 0
+    je .url_closed
+    SBL `","pending":true}`
+    jmp .next_file
+.url_closed:
     SBL `"}`
+.next_file:
     inc rbx
     jmp .file
 .files_done:
@@ -2298,6 +2749,14 @@ respond:
     cmp qword [st_assume_mimetypes], 0
     je .close
     SBL `,"assumedMimetypes":[`
+    ; a chunk that is not the last has no type to report yet
+    cmp qword [partial_on], 0
+    je .flags
+    cmp qword [file_count], 0
+    jne .flags
+    SBL "null]"
+    jmp .close
+.flags:
     xor ebx, ebx
 .flag:
     cmp rbx, [file_count]
@@ -2319,6 +2778,15 @@ respond:
 .flags_done:
     SBL "]"
 .close:
+    cmp qword [partial_on], 0
+    je .closing
+    SBL `,"partialSuccess":true`
+    cmp qword [p_token], 0
+    je .closing
+    SBL `,"partialToken":"`
+    SBM [p_token], [p_token + 8]
+    SBL `"`
+.closing:
     SBL "}"
     mov edi, 200
     mov rsi, [r15 + SB.ptr]
@@ -2368,36 +2836,116 @@ upload_run:
     push rbx
     push r12
     push r13
-    mov qword [file_count], 0
-    mov qword [pw_len], 0
-
-    lea rdi, [h_request]
-    mov esi, h_request_len
-    call http_header
-    test rax, rax
-    jz .signed_in
-    lea rdi, [h_auth]
-    mov esi, h_auth_len
-    call http_header
-    test rax, rax
-    jnz .signed_in
-    mov edi, 4012                   ; file requests are not implemented yet
-    call api_error
-    jmp .out
-.signed_in:
-    call auth_require
+    call authorize
+    test eax, eax
+    jz .out
+    mov edi, 11
+    STRING rsi, edx, "/api/upload"
+    call rate_global
     test eax, eax
     jz .out
     call time_now_ms
     mov [now_ms], rax
     cmp qword [upload_form], 0
-    jne .receive                    ; the options arrive with the form
+    jne .context                    ; the options arrive with the form
     call parse_options
     test eax, eax
     jz .out
+    cmp qword [p_present], 0
+    je .context
+    mov edi, 1001                   ; chunked uploads have their own route
+    lea rsi, [m_bad_partial]
+    mov edx, m_bad_partial_len
+    call api_error_msg
+    jmp .out
+.context:
+    cmp qword [fr_header], 0
+    je .folder
+    mov rdi, [fr_header]
+    mov rsi, [fr_header + 8]
+    call fr_load
+    test eax, eax
+    jz .out
+    cmp qword [upload_form], 0
+    jne .receive
+    call apply_request
+    jmp .receive
+.folder:
+    cmp qword [upload_form], 0
+    jne .receive
+    call folder_allows
+    test eax, eax
+    jz .out
+.receive:
+    call receive_files
+    test eax, eax
+    jz .out
+    cmp qword [upload_form], 0
+    je .received
+    call parse_options
+    test eax, eax
+    jz .out
+    call apply_request
+.received:
+    xor edi, edi
+    call check_quota
+    test eax, eax
+    jz .out
+    call inspect_files
+    test eax, eax
+    jz .out
+    call keep_files
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
 
+; authorize() -> 1 | 0 with the error replied: a user, or anyone sending to a
+; file request. Starts the request's state afresh.
+authorize:
+    sub rsp, 8
+    xor eax, eax
+    mov [file_count], rax
+    mov [pw_len], rax
+    mov [fr_on], rax
+    mov [fr_header], rax
+    mov [fr_header + 8], rax
+    mov [user + USER.id_len], rax
+    mov [partial_on], rax
+    mov [skip_type], rax
+    mov [p_token], rax
+    lea rdi, [h_request]
+    mov esi, h_request_len
+    call http_header
+    test rax, rax
+    jz .signed_in
+    test rdx, rdx
+    jz .signed_in
+    mov [fr_header], rax
+    mov [fr_header + 8], rdx
+    lea rdi, [h_auth]
+    mov esi, h_auth_len
+    call http_header
+    test rax, rax
+    jnz .signed_in
+    ; anyone may send to a file request
+    mov qword [user + USER.name_len], 0
+    mov qword [user + USER.role], ROLE_USER
+    mov eax, 1
+    jmp .out
+.signed_in:
+    call auth_require
+.out:
+    add rsp, 8
+    ret
+
+; folder_allows() -> 1 | 0 with the error replied: the folder asked for is the
+; user's
+folder_allows:
+    sub rsp, 8
     cmp qword [o_folder], 0
-    je .receive
+    je .yes
     DBP 0, [o_folder], [o_folder + 8]
     DBCALL db_text, sql_folder, 1
     test rax, rax
@@ -2410,23 +2958,28 @@ upload_run:
     call mem_eq
     test eax, eax
     jz .not_yours
-.receive:
-    call receive_files
-    test eax, eax
-    jz .out
-    cmp qword [upload_form], 0
-    je .received
-    call parse_options
-    test eax, eax
-    jz .out
-.received:
-    xor edi, edi
-    call check_quota
-    test eax, eax
-    jz .out
-    call inspect_files
-    test eax, eax
-    jz .out
+.yes:
+    mov eax, 1
+    jmp .out
+.no_folder:
+    mov edi, 4001
+    call api_error
+    jmp .no
+.not_yours:
+    mov edi, 3011
+    call api_error
+    jmp .no
+.internal:
+    call api_internal
+.no:
+    xor eax, eax
+.out:
+    add rsp, 8
+    ret
+
+; keep_files(): hash the password, record the files, move them and reply
+keep_files:
+    sub rsp, 8
     cmp qword [o_password], 0
     je .insert
     mov rdi, [o_password]
@@ -2445,20 +2998,503 @@ upload_run:
     jz .out
     call respond
     jmp .out
-.no_folder:
-    mov edi, 4001
+.internal:
+    call api_internal
+.out:
+    add rsp, 8
+    ret
+
+; ---------------------------------------------------------- chunked uploads ---
+
+; the three hashes a continuation must match, from a signed-in id and a request
+; id (empty: none) and the folder asked for
+%macro HASH 3
+    mov rdi, %1
+    mov rsi, %2
+    lea rdx, [keys + %3]
+    call partial_hash
+%endmacro
+
+; make_keys(request id, len, folder, len)
+make_keys:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rdi                    ; the request's id
+    mov r13, rsi
+    mov r14, rdx                    ; the folder
+    mov r15, rcx
+    lea rdi, [rsi + 128]
+    call sb_new
+    mov rbx, rax
+    mov rdi, rax
+    cmp qword [signed_id + 8], 0
+    je .anonymous
+    SBL "user:"
+    SBM [signed_id], [signed_id + 8]
+    jmp .named
+.anonymous:
+    ; the request and the address
+    SBL "anonymous:file-request:"
+    SBM r12, r13
+    SBL ":"
+    call client_address
+.named:
+    HASH [rbx + SB.ptr], [rbx + SB.len], 0
+    test r13, r13
+    jz .folder
+    xor r15d, r15d                  ; a file request chooses the folder itself
+.folder:
+    HASH r14, r15, 32
+    HASH r12, r13, 64
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; resume() -> 1 | 0: take over the upload x-zipline-p-token continues
+resume:
+    push rbx
+    push r12
+    push r13
+    push r14
+    sub rsp, 8
+    lea rdi, [h_ptoken]
+    mov esi, h_ptoken_len
+    call http_header
+    test rax, rax
+    jz .no
+    mov r12, rax
+    mov r13, rdx
+    lea rdi, [h_range]
+    mov esi, h_range_len
+    call http_header
+    test rax, rax
+    jz .no
+    mov rdi, rax
+    mov rsi, rdx
+    call parse_range
+    test eax, eax
+    jz .no
+    mov rax, [p_start]
+    test rax, rax
+    jz .no
+    cmp [p_end], rax
+    jb .no
+    mov rax, [p_end]
+    cmp rax, [p_total]
+    jae .no
+    xor ebx, ebx                    ; the folder
+    xor r14d, r14d
+    lea rdi, [h_folder]
+    mov esi, h_folder_len
+    call http_header
+    test rax, rax
+    jz .keys
+    mov rbx, rax
+    mov r14, rdx
+.keys:
+    mov rdi, [fr_header]
+    mov rsi, [fr_header + 8]
+    mov rdx, rbx
+    mov rcx, r14
+    call make_keys
+    mov rdi, r12
+    mov rsi, r13
+    lea rdx, [keys]
+    mov rcx, [p_start]
+    mov r8, [p_total]
+    call partial_claim
+    jmp .out
+.no:
+    xor eax, eax
+.out:
+    add rsp, 8
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; the one file a chunked upload is for, described but not here yet
+describe_file:
+    push rbx
+    mov edi, FILE_size
+    call ralloc
+    mov rbx, rax
+    mov [files], rax
+    mov rdi, rax
+    mov ecx, FILE_size / 8
+    xor eax, eax
+    rep stosq
+    mov rax, [p_filename]
+    mov [rbx + FILE.filename], rax
+    mov rax, [p_filename + 8]
+    mov [rbx + FILE.filename + 8], rax
+    mov rax, [p_type]
+    mov [rbx + FILE.declared], rax
+    mov rax, [p_type + 8]
+    mov [rbx + FILE.declared + 8], rax
+    mov rax, [p_total]
+    mov [rbx + FILE.size], rax
+    mov qword [file_count], 1
+    pop rbx
+    ret
+
+; begin_partial() -> 1 | 0 with the error replied: the first chunk. Room for the
+; whole file is checked, and held, before any of it is read.
+begin_partial:
+    push rbx
+    push r12
+    sub rsp, 8
+    xor ebx, ebx                    ; 1: in a transaction
+    xor edi, edi
+    xor esi, esi
+    cmp qword [fr_on], 0
+    je .keys
+    mov rdi, [fr_id]
+    mov rsi, [fr_id + 8]
+.keys:
+    mov rdx, [o_folder]
+    mov rcx, [o_folder + 8]
+    call make_keys
+    mov rdi, [user + USER.id]       ; whose quota
+    mov rsi, [user + USER.id_len]
+    lea rdx, [keys + 96]
+    call partial_hash
+
+    cmp qword [fr_on], 0
+    jne .locked
+    DBP 0, [user + USER.id], [user + USER.id_len]
+    DBCALL db_exec, sql_quota, 1
+    test rax, rax
+    jnz .internal
+    cmp qword [db_q + PGQ.first], 0
+    je .reserve                     ; nothing limits it
+.locked:
+    DBCALL db_script, sql_begin, 0
+    test rax, rax
+    jnz .internal
+    mov ebx, 1
+    DBCALL db_script, sql_lock, 0
+    test rax, rax
+    jnz .internal
+    cmp qword [fr_on], 0
+    je .quota
+    call request_allows
+    test eax, eax
+    jz .no
+.quota:
+    mov edi, 1
+    call check_quota
+    test eax, eax
+    jz .no
+.reserve:
+    lea rdi, [keys]
+    mov rsi, [p_total]
+    call partial_begin
+    test eax, eax
+    jz .too_many
+    test ebx, ebx
+    jz .yes
+    DBCALL db_script, sql_commit, 0
+    test rax, rax
+    jnz .internal
+.yes:
+    mov eax, 1
+    jmp .out
+.too_many:
+    mov edi, 1003
+    lea rsi, [m_too_many]
+    mov edx, m_too_many_len
+    call api_error_msg
+    jmp .no
+.internal:
+    call api_internal
+.no:
+    test ebx, ebx
+    jz .failed
+    DBCALL db_script, sql_rollback, 0
+.failed:
+    xor eax, eax
+.out:
+    add rsp, 8
+    pop r12
+    pop rbx
+    ret
+
+; append_chunk() -> 1 | 0: the received file joins the earlier chunks
+append_chunk:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, [files]
+    call partial_path
+    test rax, rax
+    jz .no
+    mov r13, rax
+    call partial_length
+    mov r14, rax
+    test rax, rax
+    jnz .append
+    mov edi, AT_FDCWD
+    mov rsi, [r12 + FILE.tmp]
+    mov edx, AT_FDCWD
+    mov r10, r13
+    SYSCALL SYS_renameat
+    test rax, rax
+    jnz .no
+    mov qword [r12 + FILE.tmp], 0
+    jmp .done
+.append:
+    mov rsi, r13
+    mov edi, AT_FDCWD
+    mov edx, O_WRONLY | O_CLOEXEC
+    xor r10d, r10d
+    SYSCALL SYS_openat
+    test rax, rax
+    js .no
+    mov rbx, rax                    ; to
+    mov rdi, rax
+    mov rsi, r14
+    xor edx, edx                    ; SEEK_SET
+    SYSCALL SYS_lseek
+    cmp rax, r14
+    jne .close
+    mov rsi, [r12 + FILE.tmp]
+    mov edi, AT_FDCWD
+    mov edx, O_RDONLY | O_CLOEXEC
+    xor r10d, r10d
+    SYSCALL SYS_openat
+    test rax, rax
+    js .close
+    mov r15, rax                    ; from
+    mov r14, [r12 + FILE.size]      ; left
+.more:
+    test r14, r14
+    jz .copied
+    mov rdi, rbx
+    mov rsi, r15
+    xor edx, edx
+    mov r10, r14
+    SYSCALL SYS_sendfile
+    cmp rax, -EINTR
+    je .more
+    test rax, rax
+    jle .copied
+    sub r14, rax
+    jmp .more
+.copied:
+    mov rdi, r15
+    SYSCALL SYS_close
+    mov rdi, rbx
+    SYSCALL SYS_close
+    test r14, r14
+    jnz .no
+.done:
+    mov rdi, [r12 + FILE.size]
+    call partial_advance
+    mov eax, 1
+    jmp .out
+.close:
+    mov rdi, rbx
+    SYSCALL SYS_close
+.no:
+    xor eax, eax
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; partial_run(): every step replies for itself when it fails
+partial_run:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    call authorize
+    test eax, eax
+    jz .out
+    mov qword [partial_on], 1
+    mov rax, [user + USER.id]
+    mov [signed_id], rax
+    mov rax, [user + USER.id_len]
+    mov [signed_id + 8], rax
+    ; only the first chunk counts against the rate limit
+    call resume
+    test eax, eax
+    jnz .resumed
+    mov edi, 13
+    STRING rsi, edx, "/api/upload/partial"
+    call rate_global
+    test eax, eax
+    jz .out
+.resumed:
+    call time_now_ms
+    mov [now_ms], rax
+    call parse_options
+    test eax, eax
+    jz .out
+    cmp qword [p_present], 0
+    je .not_partial
+    mov qword [o_nojson], 0
+    mov rax, [p_start]
+    mov rcx, [p_end]
+    mov rdx, [p_total]
+    cmp rcx, rax
+    jb .invalid
+    cmp rcx, rdx
+    jae .invalid
+    cmp [p_length], rdx
+    jne .invalid
+    inc rcx
+    xor eax, eax
+    cmp rcx, rdx
+    sete al
+    cmp [p_last], rax
+    jne .invalid
+    cmp rdx, [st_max_file_size]
+    ja .too_large
+    cmp qword [st_chunks_enabled], 0
+    je .disabled
+
+    cmp qword [fr_header], 0
+    je .folder
+    mov rdi, [fr_header]
+    mov rsi, [fr_header + 8]
+    call fr_load
+    test eax, eax
+    jz .out
+    call apply_request
+    jmp .described
+.folder:
+    call folder_allows
+    test eax, eax
+    jz .out
+.described:
+    ; the extension is checked on every chunk, the type when it matters
+    call describe_file
+    cmp qword [p_last], 0
+    jne .inspect
+    cmp qword [p_start], 0
+    jne .skip
+    cmp qword [fr_on], 0
+    jne .inspect
+.skip:
+    mov qword [skip_type], 1
+.inspect:
+    call inspect_files
+    test eax, eax
+    jz .out
+    cmp qword [p_start], 0
+    jne .continuing
+    call begin_partial
+    test eax, eax
+    jz .out
+.continuing:
+    call partial_claimed
+    test rax, rax
+    jz .no_claim
+
+    mov qword [file_count], 0
+    call receive_files
+    test eax, eax
+    jz .out
+    cmp qword [file_count], 1
+    jne .several
+    ; reading the body may have outlived the claim
+    call partial_claimed
+    test rax, rax
+    jz .no_claim
+    mov r12, [files]
+    mov rax, [p_end]
+    sub rax, [p_start]
+    inc rax
+    cmp [r12 + FILE.size], rax
+    jne .invalid
+    call append_chunk
+    test eax, eax
+    jz .internal
+    call remove_temps
+    mov qword [file_count], 0
+    cmp qword [p_last], 0
+    jne .last
+    call partial_wait
+    test rax, rax
+    jz .internal
+    mov [p_token], rax
+    mov [p_token + 8], rdx
+    call respond
+    jmp .out
+
+.last:
+    call partial_length
+    cmp rax, [p_total]
+    jne .invalid
+    call describe_file
+    mov qword [skip_type], 0
+    call partial_path
+    mov r12, [files]
+    mov [r12 + FILE.tmp], rax
+    call inspect_files
+    test eax, eax
+    jz .out
+    call keep_files
+    jmp .out
+
+.not_partial:
+    mov edi, 1004
+    jmp .refuse
+.invalid:
+    mov edi, 1002
+    jmp .refuse
+.several:
+    mov edi, 1005
+    jmp .refuse
+.too_large:
+    mov edi, 5001
+.refuse:
     call api_error
     jmp .out
-.not_yours:
-    mov edi, 3011
-    call api_error
+.disabled:
+    mov edi, 1002
+    lea rsi, [m_no_chunks]
+    mov edx, m_no_chunks_len
+    jmp .explain
+.no_claim:
+    mov edi, 1003
+    lea rsi, [m_token]
+    mov edx, m_token_len
+.explain:
+    call api_error_msg
     jmp .out
 .internal:
     call api_internal
 .out:
+    pop r15
+    pop r14
     pop r13
     pop r12
     pop rbx
+    ret
+
+; POST /api/upload/partial: a failed chunk ends its upload
+FUNC api_upload_partial
+    sub rsp, 8
+    call partial_run
+    call remove_temps
+    call partial_end
+    add rsp, 8
     ret
 
 ; POST /api/upload

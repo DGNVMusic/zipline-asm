@@ -49,6 +49,7 @@ templates:
     TEMPLATE "url"
     TEMPLATE "settings"
     TEMPLATE "message"
+    TEMPLATE "request"
 templates_end:
 
 section .rodata

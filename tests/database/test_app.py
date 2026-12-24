@@ -6,6 +6,8 @@ and a real PostgreSQL. Standard library plus curl; needs Docker.
 
 import http.client
 import json
+import zipfile
+import io
 import os
 import random
 import shutil
@@ -29,6 +31,7 @@ class Response:
     def __init__(self, status, headers, body):
         self.status = status
         self.headers = {name.lower(): value for name, value in headers}
+        self.cookies = [value.split(";")[0] for name, value in headers if name.lower() == "set-cookie"]
         self.body = body
 
     @property
@@ -593,6 +596,118 @@ class Urls(Base):
         r = self.check(self.app.get(f"/go/{code}", headers={"user-agent": "Mozilla (compatible; Discordbot/2.0)"}), 200)
         self.assertIn(b"noindex", r.body)
         self.check(self.app.get(f"/go/{code}"), 302)
+
+
+class ChunkedUploads(Base):
+    env = {"ZIPLINE_WORKERS": "1"}
+
+    def piece(self, start, data, total, token=None, headers=None, auth=True):
+        boundary = "chunk"
+        body = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="p"\r\n'
+                "Content-Type: text/plain\r\n\r\n").encode() + data + f"\r\n--{boundary}--\r\n".encode()
+        headers = {
+            "content-type": f"multipart/form-data; boundary={boundary}",
+            "content-range": f"bytes {start}-{start + len(data) - 1}/{total}",
+            "x-zipline-p-filename": "pieces.txt",
+            "x-zipline-p-content-type": "text/plain",
+            "x-zipline-p-content-length": str(total),
+            "x-zipline-p-lastchunk": "true" if start + len(data) == total else "false",
+            **({"x-zipline-p-token": token} if token else {}),
+            **(headers or {}),
+        }
+        return self.app.post("/api/upload/partial", body=body, headers=headers, auth=auth)
+
+    def token(self, *args, **kwargs):
+        r = self.piece(*args, **kwargs)
+        self.assertEqual(r.status, 200, r)
+        return r.json["partialToken"]
+
+    def stored_partials(self):
+        return [name for name in os.listdir(self.app.temp) if name.startswith("zipline_partial_")]
+
+    def test_pieces_become_one_file(self):
+        data = os.urandom(70000)
+        token = self.token(0, data[:30000], len(data))
+        token = self.token(30000, data[30000:60000], len(data), token)
+        self.assertEqual(len(self.stored_partials()), 1)
+        r = self.piece(60000, data[60000:], len(data), token)
+        self.assertEqual(r.status, 200, r)
+        self.assertNotIn("partialToken", r.json)
+        self.assertEqual(self.check(self.app.get("/raw/" + r.json["files"][0]["name"]), 200).body, data)
+
+    def test_a_signed_in_chunk_after_an_anonymous_one(self):
+        # one worker: what the first leaves behind must not reach the second
+        r = self.app.post("/api/user/file-requests", json_body={"name": "r"}, auth=True)
+        key = r.json["id"]
+        anonymous = {"x-zipline-file-request": key}
+        token = self.token(0, b"ab", 4, headers=anonymous, auth=False)
+        mine = self.token(0, b"cd", 4)
+        self.assertEqual(self.piece(2, b"ef", 4, token, headers=anonymous, auth=False).status, 200)
+        self.assertEqual(self.piece(2, b"gh", 4, mine).status, 200)
+
+    def test_a_token_is_for_its_own_upload_and_works_once(self):
+        token = self.token(0, b"ab", 6)
+        other = {"authorization": "nonsense"}
+        self.check(self.piece(2, b"cd", 6, token, headers=other, auth=False), 401)
+        second = self.token(2, b"cd", 6, token)
+        self.assertEqual(self.piece(4, b"ef", 6, token).json["code"], 1003)
+        self.assertEqual(self.piece(4, b"ef", 6, second).status, 200)
+
+    def test_a_client_that_gives_up_leaves_nothing(self):
+        token = self.token(0, b"a" * 100, 300000)
+        connection = socket.create_connection(("127.0.0.1", self.app.port))
+        connection.sendall((
+            "POST /api/upload/partial HTTP/1.1\r\nHost: x\r\n"
+            f"Authorization: {self.app.token}\r\n"
+            "Content-Type: multipart/form-data; boundary=chunk\r\n"
+            "Content-Range: bytes 100-200099/300000\r\n"
+            "x-zipline-p-filename: pieces.txt\r\nx-zipline-p-content-type: text/plain\r\n"
+            "x-zipline-p-content-length: 300000\r\nx-zipline-p-lastchunk: false\r\n"
+            f"x-zipline-p-token: {token}\r\nContent-Length: 200200\r\n\r\n"
+            '--chunk\r\nContent-Disposition: form-data; name="file"; filename="p"\r\n\r\n'
+        ).encode() + b"b" * 5000)
+        connection.close()
+        deadline = time.monotonic() + 10
+        while os.listdir(self.app.temp) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(os.listdir(self.app.temp), [])
+        self.assertEqual(self.piece(100, b"c", 300000, token).json["code"], 1003)
+
+
+class Exports(Base):
+    def archive(self, path):
+        r = self.check(self.app.get(path, cookie=self.cookie), 200)
+        with zipfile.ZipFile(io.BytesIO(r.body)) as z:
+            self.assertIsNone(z.testzip())
+            return {name: z.read(name) for name in z.namelist()}
+
+    def test_everything_a_user_has(self):
+        self.app.sql('DELETE FROM "File"')
+        sent = {}
+        for number in range(40):
+            data = f"file number {number}".encode()
+            [file] = self.app.uploaded((f"{number}.bin", "application/octet-stream", data))
+            sent[file["name"]] = data
+        r = self.app.post("/api/user/export", cookie=self.cookie)
+        self.check(r, 200, {"running": True})
+        [row] = self.check(self.app.get("/api/user/export", cookie=self.cookie), 200).json
+        self.assertEqual((row["completed"], row["files"]), (True, 40))
+        found = self.archive("/api/user/export?id=" + row["id"])
+        self.assertEqual(found, sent)
+        self.assertEqual(os.listdir(self.app.temp), [row["path"]])
+        r = self.app.request("DELETE", "/api/user/export?id=" + row["id"], cookie=self.cookie)
+        self.check(r, 200, {"deleted": True})
+
+    def test_a_folder_name_stays_inside_the_archive(self):
+        def folder(name, **extra):
+            r = self.app.post("/api/user/folders", json_body={"name": name, **extra}, cookie=self.cookie)
+            return self.check(r, 200).json["id"]
+        top = folder("top")
+        inner = folder("../..", parentId=top)
+        dots = folder("..", parentId=inner)
+        [file] = self.app.uploaded(("a.bin", "application/octet-stream", b"a"),
+                                   headers={"x-zipline-folder": dots})
+        self.assertEqual(self.archive(f"/api/user/folders/{top}/export"), {f".._../_/{file['name']}": b"a"})
 
 
 class SharedRoot(Base):

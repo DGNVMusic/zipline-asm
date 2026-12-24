@@ -16,7 +16,7 @@ extern password_hash, raw_serve, serve_owner
 extern db_exec, db_text, db_script, db_q, db_params
 extern log_begin, log_msg, log_kv, log_end
 extern st_files_route, st_urls_route, st_extensionless
-extern st_disabled_types, st_disabled_default
+extern st_disabled_types, st_disabled_default, st_features_file_requests
 
 %define MAX_INT32 0x7fffffff
 
@@ -101,7 +101,10 @@ SQL sql_where, ` WHERE f."userId" = $1 AND ($2 <> 'dashboard' OR f."type" LIKE '
     `FROM "IncompleteFile" WHERE "userId" = $1 AND "status" <> 'COMPLETE') `, \
     `AND ($5::text IS NULL OR f."folderId" = $5) AND ($6::jsonb IS NULL OR NOT EXISTS (`, \
     `SELECT 1 FROM jsonb_array_elements_text($6::jsonb) w(id) WHERE NOT EXISTS (`, \
-    `SELECT 1 FROM "_FileToTag" x WHERE x."A" = f."id" AND x."B" = w.id)))`
+    `SELECT 1 FROM "_FileToTag" x WHERE x."A" = f."id" AND x."B" = w.id))) `, \
+    `AND ($7::text IS NULL OR f."fileRequestId" = $7)`
+; a file request of the user whose files are listed
+SQL sql_own_request, `SELECT 1 FROM "FileRequest" WHERE "id" = $1 AND "userId" = $2`
 
 ; another user's files: $1 the user, $2 the caller, $3 the caller's role
 SQL sql_may_list, `SELECT 1 FROM "User" u WHERE u."id" = $1 AND (u."id" = $2 `, \
@@ -180,6 +183,7 @@ struc LQ
     .target   resq 2          ; whose files
     .folder   resq 2          ; pointer 0: any
     .tags     resq 2          ; a JSON array, pointer 0: no tag search
+    .filerq   resq 2          ; a file request, pointer 0: any
     .bytags   resq 1
 endstruc
 
@@ -479,7 +483,18 @@ list_query:
 .request:
     PARAM q_request, .wanted
     test rdx, rdx
-    jnz .later                      ; file requests: not yet
+    jz .wanted
+    cmp qword [st_features_file_requests], 0
+    je .requests_off
+    mov [lq + LQ.filerq], rax
+    mov [lq + LQ.filerq + 8], rdx
+    DBP 0, [lq + LQ.filerq], [lq + LQ.filerq + 8]
+    DBP 1, [lq + LQ.target], [lq + LQ.target + 8]
+    DBCALL db_exec, sql_own_request, 2
+    test rax, rax
+    jnz .internal
+    cmp qword [db_q + PGQ.nrows], 0
+    je .no_request
 .wanted:
     cmp qword [lq + LQ.bytags], 0
     je .ok
@@ -520,6 +535,14 @@ list_query:
     jmp .failed
 .later:
     mov edi, 9002
+    call api_error
+    jmp .failed
+.requests_off:
+    mov edi, 3020
+    call api_error
+    jmp .failed
+.no_request:
+    mov edi, 4012
     call api_error
     jmp .failed
 .ok:
@@ -584,6 +607,7 @@ list_where:
     DBP 3, [lq + LQ.pattern], [lq + LQ.pattern + 8]
     DBP 4, [lq + LQ.folder], [lq + LQ.folder + 8]
     DBP 5, [lq + LQ.tags], [lq + LQ.tags + 8]
+    DBP 6, [lq + LQ.filerq], [lq + LQ.filerq + 8]
     pop rbx
     ret
 
@@ -691,13 +715,13 @@ FUNC api_files_list
     SBM [lq + LQ.order], [lq + LQ.order + 8]
     SBL `, f."id" `
     SBM [lq + LQ.order], [lq + LQ.order + 8]
-    SBL ` LIMIT $7::bigint OFFSET $8::bigint`
+    SBL ` LIMIT $8::bigint OFFSET $9::bigint`
     lea rdi, [number]
     mov rsi, [lq + LQ.perpage]
     call fmt_u64
     lea rcx, [number]
     sub rax, rcx
-    DBP 6, rcx, rax
+    DBP 7, rcx, rax
     mov rax, [lq + LQ.page]
     dec rax
     imul rax, [lq + LQ.perpage]
@@ -706,12 +730,12 @@ FUNC api_files_list
     call fmt_u64
     lea rcx, [number2]
     sub rax, rcx
-    DBP 7, rcx, rax
+    DBP 8, rcx, rax
     cmp qword [rbx + SB.overflow], 0
     jne .internal
     mov rdi, [rbx + SB.ptr]
     mov rsi, [rbx + SB.len]
-    mov edx, 8
+    mov edx, 9
     call db_exec
     test rax, rax
     jnz .internal
@@ -739,7 +763,7 @@ FUNC api_files_list
     call list_where
     mov rdi, [rbx + SB.ptr]
     mov rsi, [rbx + SB.len]
-    mov edx, 6
+    mov edx, 7
     call db_text
     test rax, rax
     js .internal

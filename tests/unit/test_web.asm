@@ -5,6 +5,7 @@
 %include "structs.inc"
 %include "test.inc"
 
+extern crc32_update
 extern i18n_init, i18n_lang, i18n_get, html_escape, bytes_text, sb_init
 
 ; PLURAL "language", count, "expected"
@@ -108,4 +109,39 @@ FUNC test_bytes_text
     add rsp, 8
     pop r13
     pop r12
+    ret
+
+; CRC vectors are zlib's. The split makes both the eight-byte loop and the tail run.
+%macro CRC 4
+    mov edi, %1
+    lea rsi, [%2]
+    mov edx, %3
+    call crc32_update
+    CHECK_EQ eax, %4
+%endmacro
+
+section .rodata
+crc_digits: db "123456789"
+section .bss
+crc_data: resb 1000
+section .text
+
+FUNC test_crc32
+    sub rsp, 8
+    CRC 0, crc_digits, 0, 0
+    CRC 0, crc_digits, 1, 0x83dcefb7
+    CRC 0, crc_digits, 9, 0xcbf43926
+    xor ecx, ecx
+.fill:
+    imul eax, ecx, 7
+    add eax, 3
+    lea rdx, [crc_data]
+    mov [rdx + rcx], al
+    inc ecx
+    cmp ecx, 1000
+    jb .fill
+    CRC 0, crc_data, 1000, 0x17bc2a46
+    CRC 0, crc_data, 13, 0xa97ad5c1
+    CRC 0xa97ad5c1, crc_data + 13, 987, 0x17bc2a46
+    add rsp, 8
     ret

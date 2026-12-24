@@ -1,6 +1,7 @@
 """Rate limits, on both servers with them switched on. Run by app.py."""
 
 import json
+import time
 
 HEADERS = ("x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset", "retry-after")
 
@@ -14,20 +15,20 @@ def ratelimits(d):
         side.vars = {}
         side.cookie = ""
 
-    def check(label, method, path, data=None, headers=None, times=1):
+    def check(label, method, path, data=None, headers=None, times=1, raw=None):
         for number in range(1, times + 1):
             results = []
             for side in d.sides:
                 h = {k: v(side) if callable(v) else v for k, v in (headers or {}).items()}
-                body = None
+                body = raw
                 if data is not None:
                     body = json.dumps(data).encode()
                     h["content-type"] = "application/json"
-                status, received, raw = side.request(method, path, body, h)
+                status, received, answer = side.request(method, path, body, h)
                 shown = {"status": status}
                 shown.update({k: received[k] for k in HEADERS if k in received})
                 if status == 429:
-                    shown["body"] = json.loads(raw)
+                    shown["body"] = json.loads(answer)
                 if status == 200 and path == "/api/auth/login":
                     side.cookie = received["set-cookie"].split(";")[0]
                 results.append(shown)
@@ -45,3 +46,19 @@ def ratelimits(d):
     check("an unlimited route", "GET", "/api/user", headers=cookie, times=3)
     check("bulk", "PATCH", "/api/user/files/transaction", {"files": ["x"], "favorite": True}, headers=cookie, times=2)
     check("url password", "POST", "/api/user/urls/x/password", {"password": "no"}, times=2)
+
+    # the global limit (RATELIMIT_MAX in a RATELIMIT_WINDOW), which administrators are excused from
+    check("make an uploader", "POST", "/api/users", {"username": "plain", "password": "rate limited", "role": "USER"},
+          headers=cookie)
+    check("urls, excused", "POST", "/api/user/urls", {"destination": "https://example.com/"}, headers=cookie, times=12)
+    time.sleep(11)                  # the wrong logins above filled that route's window
+    check("the uploader signs in", "POST", "/api/auth/login", {"username": "plain", "password": "rate limited"})
+    for side in d.sides:
+        status, _, answer = side.request("GET", "/api/user", None, {"cookie": side.cookie})
+        assert json.loads(answer)["user"]["username"] == "plain", (side.name, status, answer)
+    check("urls", "POST", "/api/user/urls", {"destination": "https://example.com/"}, headers=cookie, times=12)
+    upload = {"content-type": "multipart/form-data; boundary=bb", **cookie}
+    check("uploads", "POST", "/api/upload", headers=upload, raw=b"--bb--\r\n", times=12)
+    anonymous = {"content-type": "multipart/form-data; boundary=bb", "x-zipline-file-request": "nothing"}
+    check("anonymous uploads", "POST", "/api/upload", headers=anonymous, raw=b"--bb--\r\n", times=12)
+    check("unlocking", "POST", "/api/file-request/nothing", {"password": "no"}, times=2)

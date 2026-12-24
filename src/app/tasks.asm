@@ -8,6 +8,7 @@
 %include "db.inc"
 %include "endpoint.inc"
 
+extern partial_sweep
 extern endpoint_run, data_path, ralloc, sb_new, sb_put, sb_put_u64
 extern arena_init, arena_reset, db_arena_ready, db_exec, db_q, db_params
 extern settings_sync, time_mono_ms, parse_duration, make_cuid, mem_eq
@@ -62,14 +63,18 @@ SQL sql_drop_file, `DELETE FROM "File" WHERE "id" = $1`
     dq %1, %2, 0                    ; .. and when it last ran (0: never)
 %endmacro
 
+section .rodata
+partial_text: db "30min"
 section .data
 align 8
+partial_interval: dq partial_text, 5
 tasks:
     TASK st_tasks_delete_interval, delete_expired
     TASK st_tasks_max_views_interval, delete_viewed
     TASK st_tasks_clear_invites_interval, clear_invites
     TASK st_tasks_clean_thumbnails_interval, clean_thumbnails
     TASK st_tasks_metrics_interval, record_metrics
+    TASK partial_interval, partial_sweep
 tasks_end:
 
 section .bss align=16
@@ -287,7 +292,7 @@ stored_size:
 
 ; dir_each(path, routine, argument) -> 0 | -errno
 ; routine(name, len, argument) is called for every entry but "." and "..".
-dir_each:
+FUNC dir_each
     push rbx
     push r12
     push r13

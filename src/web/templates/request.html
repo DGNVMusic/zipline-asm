@@ -1,0 +1,45 @@
+{{>head}}
+<h1>{{name}}</h1>
+{{#description}}<p>{{description}}</p>
+{{/description}}<p class="muted">{{%fileRequests:public.acceptedTypes}}: {{#allowedTypes}}<code>{{.}}</code> {{/allowedTypes}}{{^allowedTypes}}{{%fileRequests:public.anyType}}{{/allowedTypes}}{{#date}} · {{%fileRequests:public.closesAt}}{{/date}}</p>
+{{#count}}<p class="notice">{{%upload:modal.title}}</p>
+{{/count}}{{^open}}<section class="card">
+<h2>{{%fileRequests:public.closedTitle}}</h2>
+<p class="muted">{{%fileRequests:public.closedDescription}}</p>
+</section>
+{{/open}}{{#locked}}<form class="card" method="post" action="{{path}}">
+<h2>{{%fileRequests:public.passwordTitle}}</h2>
+<p class="muted">{{#open}}{{%fileRequests:public.passwordDescription}}{{/open}}{{^open}}{{%fileRequests:public.passwordClosedDescription}}{{/open}}</p>
+<label>{{%upload:options.password.label}}
+<input type="password" name="password" autocomplete="off" required autofocus></label>
+<button class="primary">{{%fileRequests:public.unlock}}</button>
+</form>
+{{/locked}}{{#uploadable}}<form class="card" method="post" action="{{path}}" enctype="multipart/form-data">
+<h2>{{%fileRequests:public.uploadTitle}}</h2>
+<div class="drop">{{%upload:file.dropzone.title}}
+<input type="file" name="file" multiple required aria-label="{{%fileRequests:public.uploadTitle}}">
+<p class="muted">{{%upload:file.dropzone.limit}}</p></div>
+{{#allowUploaderInfo}}<label>{{%fileRequests:public.uploaderName}}
+<input name="x-zipline-uploader-name" maxlength="120" placeholder="{{%fileRequests:public.uploaderNamePlaceholder}}"></label>
+<label>{{%fileRequests:public.uploaderNote}}
+<textarea name="x-zipline-uploader-note" maxlength="500" rows="3" placeholder="{{%fileRequests:public.uploaderNotePlaceholder}}"></textarea></label>
+{{/allowUploaderInfo}}{{#allowUploadOptions}}<p class="muted">{{%fileRequests:public.optionsDescription}}</p>
+<div class="fields">
+<label>{{%upload:options.deletesAt.label}}<select name="x-zipline-deletes-at"><option value="">—</option><option value="1h">{{%upload:options.expirations.hour1}}</option><option value="1d">{{%upload:options.expirations.day1}}</option><option value="7d">{{%upload:options.expirations.days7}}</option><option value="30d">{{%upload:options.expirations.month1}}</option><option value="1y">{{%upload:options.expirations.year1}}</option></select></label>
+<label>{{%upload:options.format.label}}<select name="x-zipline-format"><option value="">—</option><option value="random">{{%upload:options.format.random}}</option><option value="date">{{%upload:options.format.date}}</option><option value="uuid">UUID</option><option value="name">{{%upload:options.format.name}}</option><option value="random-words">{{%upload:options.format.gfycat}}</option></select></label>
+<label>{{%upload:options.maxViews.label}}<input type="number" min="0" name="x-zipline-max-views"></label>
+<label>{{%upload:options.password.label}}<input type="password" name="x-zipline-password" autocomplete="new-password"></label>
+</div>
+{{/allowUploadOptions}}<button class="primary">{{%common:actions.upload}}</button>
+<p class="muted">{{#showReceivedFiles}}{{%fileRequests:public.privacyWithList}}{{/showReceivedFiles}}{{^showReceivedFiles}}{{%fileRequests:public.privacy}}{{/showReceivedFiles}}</p>
+</form>
+{{/uploadable}}{{?files}}<section class="card">
+<h2>{{%fileRequests:public.receivedFilesTitle}}</h2>
+{{^files}}<p class="muted">{{%fileRequests:public.noReceivedFiles}}</p>
+{{/files}}<table>{{#files}}
+<tr><td><a href="{{url}}" target="_blank" rel="noopener">{{#originalName}}{{originalName}}{{/originalName}}{{^originalName}}{{name}}{{/originalName}}</a></td>
+<td class="muted">{{size|bytes}}</td></tr>{{/files}}
+</table>
+<p class="row">{{#prev}}<a class="button" href="{{path}}?page={{prev}}">←</a>{{/prev}}{{#next}}<a class="button" href="{{path}}?page={{next}}">→</a>{{/next}}{{#canExport}}<a class="button" href="/api/file-request/{{id|url}}/export">{{%fileRequests:downloadZip}}</a>{{/canExport}}</p>
+</section>
+{{/files}}{{>foot}}

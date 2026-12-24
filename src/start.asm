@@ -2,6 +2,7 @@
 
 %include "macros.inc"
 
+extern partial_init
 extern env_init, env_setting, log_init, config_load, server_run
 extern db_settings, db_migrate, cfg_db, runtime_load, naming_init, files_init
 extern shared_init, on_reload
@@ -193,6 +194,9 @@ _start:
     test rax, rax
     js .no_memory
     call ratelimit_init
+    test rax, rax
+    js .no_memory
+    call partial_init
     test rax, rax
     js .no_memory
     lea rax, [after_reload]

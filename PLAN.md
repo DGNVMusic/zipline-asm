@@ -1,0 +1,139 @@
+# zipline-asm: Zipline rewritten in x86-64 assembly
+
+## Context
+
+A proof of concept (and a joke): rebuild this fork of diced/zipline as a new project in native
+x86-64 assembly, with no libc and raw Linux syscalls only.
+
+Your choices:
+
+| Question | Choice |
+| --- | --- |
+| Scope | Full feature parity |
+| Storage | PostgreSQL wire protocol, existing schema |
+| Web UI | Server-rendered HTML |
+
+Today's app is about 54k lines of TypeScript and React plus its libraries (Fastify, Drizzle, sharp,
+argon2, AWS SDK, and more). All of that behaviour has to be written by hand. The plan is ordered so
+that each phase ends in something that runs, and the joke already works after phase 4.
+
+The result will be a network server with hand-written crypto, TLS and image parsers. Treat it as a
+toy: do not expose it to the internet or point it at a database you care about.
+
+## Project setup
+
+- New repo at `/workspaces/zipline-asm` with its own git history. This fork stays untouched and
+  serves as the reference implementation.
+- NASM (Intel syntax) + `ld`, one statically linked ELF, a `Makefile`. NASM is not installed yet.
+- CPU baseline: x86-64 with AVX2, AES-NI and PCLMULQDQ (this machine has all three).
+- Keep the MIT `LICENSE` with the dicedtomato copyright notice and credit upstream.
+
+## Architecture
+
+- **Processes:** a master that pre-forks a pool of workers, plus one scheduler process for timed
+  tasks and one for thumbnails. Workers use blocking I/O with timeouts, one connection at a time.
+  A crashed worker is respawned, so one segfault does not take down the server.
+- **Shared state:** a `MAP_SHARED` region with futex locks for rate limits, view de-duplication and
+  chunked-upload locks.
+- **Memory:** a per-request arena with guard pages, reset after each response. No general `malloc`.
+- **Conventions:** strings are `(pointer, length)` slices; System V register use; negative `errno`
+  style error returns.
+- **Database:** protocol v3 with SCRAM-SHA-256. Only the extended query protocol with bound
+  parameters, so SQL is never built by joining user input. One connection per worker.
+- **HTML:** templates embedded with `incbin`, values escaped by default.
+- **HTTP:** HTTP/1.1 only, behind a reverse proxy for inbound TLS, as upstream expects.
+- **Compatibility:** same database, `CORE_SECRET`, environment variables, API routes and error
+  codes, so existing users, passwords and ShareX configs keep working. Login cookies do not carry
+  over; users sign in again.
+
+```
+zipline-asm/
+  Makefile
+  include/   syscall numbers, macros, structs
+  src/core/  arena, strings, json, time, log, config
+  src/net/   http server and client, multipart, dns, tls
+  src/crypto/
+  src/db/    wire protocol, scram, migrations, queries
+  src/app/   routes, auth, upload, tasks, datasource (local, s3), webhooks, oauth
+  src/web/   templates, themes, i18n, highlight, markdown
+  src/media/ exif, deflate, png, jpeg, gif, webp, jxl
+  assets/    copied from upstream (see below)
+  tests/
+```
+
+## Reuse from this repo
+
+Copied into `assets/` and embedded in the binary:
+
+- `drizzle/*/migration.sql`. Record them in `drizzle.__drizzle_migrations` with the same SHA-256
+  hashes, so upstream and the rewrite can share a database. Check the exact columns against
+  `node_modules/drizzle-orm/migrator.js` and `up-migrations/pg.js`.
+- `mimes.json`, `code.json`, `src/lib/uploader/wordlists/`
+- `src/lib/theme/builtins/*.json`, `src/lib/i18n/locales/`, the images in `public/`
+
+Used as the specification while porting:
+
+| Area | Source |
+| --- | --- |
+| Tables | `src/lib/db/schema.ts`, `src/lib/db/models/` |
+| Settings and env vars | `src/lib/config/read/env.ts`, `src/lib/config/validate.ts` |
+| Routes | `src/server/routes/`, `src/server/startup/routes.ts` |
+| Errors | `src/lib/api/errors.ts` |
+| Upload headers | `src/lib/uploader/parseHeaders.ts` |
+| Tokens, hashes | `src/lib/crypto.ts`, `src/lib/accessToken.ts` |
+| Template strings | `src/lib/parser/index.ts` |
+| Storage backends | `src/lib/datasource/` |
+
+## Phases
+
+| # | Build | Done when |
+| --- | --- | --- |
+| 0 | Makefile, syscall macros, arena, strings, logging, env parsing, unit test runner | `make test` passes; `ldd` reports a static binary |
+| 1 | HTTP server, worker pool, healthcheck, robots.txt | `curl` gets a 200; a killed worker respawns |
+| 2 | SHA-1/256/384/512, HMAC, PBKDF2, base64, AES-256-GCM, BLAKE2b, argon2id, randomness | Published test vectors pass; hashes and tokens made by upstream verify |
+| 3 | PostgreSQL client, SCRAM, migrations, JSON | An empty database is migrated and upstream starts on it |
+| 4 | Setup, login, sessions, tokens, multipart upload, file serving with ranges, passwords, expiry, view limits, short URLs | **ShareX and curl upload and download** |
+| 5 | Dashboard pages, themes, 13 locales, PWA manifest | Login, upload and file management work in a browser |
+| 6 | Folders, tags, file requests, invites, users, quotas, settings, stats and SVG charts, chunked uploads, rate limits, scheduled tasks, ZIP export, v3/v4 import, `ctl` commands, OpenAPI file | Every non-external route matches upstream in differential tests |
+| 7 | DNS, HTTP client, TLS 1.3 client (X25519, ChaCha20-Poly1305, ECDSA, RSA, X.509 chain checks), database TLS | Connects to real hosts and rejects bad, expired and wrong-host certificates |
+| 8 | Webhooks, version check, OAuth (Discord, Google, GitHub, OIDC), S3 with SigV4 and multipart | Works against MinIO, a mock OIDC server and a local webhook receiver |
+| 9 | TOTP with SVG QR code, passkeys (CBOR, P-256, Ed25519, RSA) | A real authenticator app and a browser virtual authenticator both work |
+| 10 | Syntax highlighting, Markdown, LaTeX to MathML, asciinema, Discord embeds | View pages render the sample files correctly |
+| 11 | GPS removal, ffmpeg thumbnails, then codecs in order: DEFLATE/PNG, JPEG, GIF, WebP, JXL, TIFF, AVIF input | Each codec round-trips a corpus and opens in ffmpeg |
+
+Notes on specific phases:
+
+- **JavaScript:** a few things cannot work without it in a browser (passkeys, chunked uploads,
+  drag-and-drop, the asciinema player). Write these as small hand-written vanilla scripts.
+- **ffmpeg:** upstream already runs the `ffmpeg` binary for thumbnails, so keep doing that through
+  `fork`/`execve`, with the same memory limit and timeout.
+- **Image compression:** upstream uses sharp. Use `ffmpeg` as a stand-in until each hand-written
+  codec replaces it. The codecs are the largest and riskiest work, so they come last; AV1 decoding
+  (AVIF input) and lossy JXL are the hardest parts.
+- **TLS:** 1.3 only. Servers limited to 1.2 will not be reachable.
+
+## Not included
+
+- **Embedded PGlite database** (`pglite:` URLs and its `ctl` commands). PGlite is PostgreSQL built
+  to WebAssembly, so it cannot be reproduced here. An external PostgreSQL is required.
+- The React app itself, Vite dev mode and other Node-specific tooling.
+- Pixel-identical UI and byte-identical image output.
+
+## Verification
+
+- **Differential tests (main check):** run upstream and the rewrite side by side, each on its own
+  PostgreSQL in Docker, send identical requests, and compare status codes, headers, JSON bodies and
+  resulting rows, ignoring IDs and timestamps.
+- **Unit tests:** port the input and expected-output cases from `tests/*.ts` (headers, ranges,
+  filenames, parser, folders, MIME types); use NIST and RFC vectors for crypto.
+- **Fuzzing:** random and mutated input into the HTTP, multipart, JSON, X.509 and image parsers.
+  No crashes allowed.
+- **Purity check in `make test`:** the binary is static, has no undefined symbols, and `strace`
+  shows no library loading.
+- **End to end:** a real ShareX upload config, a browser walk-through of the dashboard, and a
+  restart against a database previously used by upstream.
+
+## First session after approval
+
+Phases 0 and 1: create the repo, install NASM, build the scaffold, and serve a healthcheck from the
+assembly binary.

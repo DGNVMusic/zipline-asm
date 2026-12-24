@@ -23,6 +23,21 @@ FUNC time_now
     add rsp, 16
     ret
 
+; time_now_ms() -> milliseconds since the epoch
+FUNC time_now_ms
+    sub rsp, 16
+    mov edi, CLOCK_REALTIME
+    mov rsi, rsp
+    SYSCALL SYS_clock_gettime
+    mov rax, [rsp + 8]
+    xor edx, edx
+    mov ecx, 1000000
+    div rcx
+    imul rcx, [rsp], 1000
+    add rax, rcx
+    add rsp, 16
+    ret
+
 ; time_mono_ms() -> monotonic milliseconds
 FUNC time_mono_ms
     sub rsp, 16

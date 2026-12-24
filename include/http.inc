@@ -29,4 +29,10 @@ struc RES
     .body_len  resq 1
     .head_only resq 1
     .close     resq 1
+    .extra_len resq 1           ; bytes of extra header lines in res_extra
+    .file_fd   resq 1           ; >= 0: the body is a slice of this file
+    .file_off  resq 1
+    .file_len  resq 1
 endstruc
+
+%define RES_EXTRA_MAX 8192

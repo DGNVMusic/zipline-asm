@@ -12,7 +12,7 @@ extern log_begin, log_msg, log_kv, log_kv_u64, log_end
 extern cfg_port, cfg_host_ptr, cfg_host_len, cfg_bind_addr, cfg_workers
 
 %define MAX_WORKERS    256
-%define ARENA_BYTES    (1 << 20)
+%define ARENA_BYTES    (32 << 20)      ; per request; touched only as used
 %define RESPAWN_GAP_MS 1000         ; for a worker that died this young
 %define WATCHED ((1 << (SIGINT - 1)) | (1 << (SIGTERM - 1)) | (1 << (SIGCHLD - 1)))
 
@@ -47,6 +47,9 @@ act_ignore:    dq SIG_IGN, 0, 0, 0  ; struct kernel_sigaction
 act_default:   dq SIG_DFL, 0, 0, 0
 
 section .bss
+global peer_addr
+peer_addr:    resb 16               ; struct sockaddr_in of the current client
+peer_len:     resq 1
 listen_fd:    resq 1
 master_pid:   resq 1
 slots:        resb MAX_WORKERS * SLOT_size
@@ -114,8 +117,9 @@ worker_main:
 
 .accept:
     mov rdi, [listen_fd]
-    xor esi, esi
-    xor edx, edx
+    lea rsi, [peer_addr]
+    mov qword [peer_len], 16
+    lea rdx, [peer_len]
     mov r10d, SOCK_CLOEXEC
     SYSCALL SYS_accept4
     test rax, rax

@@ -11,8 +11,6 @@ section .rodata
 LSTR name_port, "CORE_PORT"
 LSTR name_hostname, "CORE_HOSTNAME"
 LSTR name_workers, "ZIPLINE_WORKERS"
-LSTR name_healthcheck, "FEATURES_HEALTHCHECK"
-LSTR name_robots, "FEATURES_ROBOTS_TXT"
 LSTR default_hostname, "0.0.0.0"
 LSTR localhost, "localhost"
 LSTR text_true, "true"
@@ -27,14 +25,12 @@ LSTR key_value, "value"
 
 section .bss
 global cfg_port, cfg_host_ptr, cfg_host_len, cfg_bind_addr
-global cfg_workers, cfg_healthcheck, cfg_robots
+global cfg_workers
 cfg_port:        resq 1
 cfg_host_ptr:    resq 1
 cfg_host_len:    resq 1
 cfg_bind_addr:   resq 1         ; IPv4 in network byte order
 cfg_workers:     resq 1
-cfg_healthcheck: resq 1
-cfg_robots:      resq 1
 
 section .text
 
@@ -175,18 +171,6 @@ FUNC config_load
     dec rax
     cmp rax, 255
     ja .bad_workers
-
-    lea rdi, [name_healthcheck]
-    mov esi, name_healthcheck_len
-    mov edx, 1
-    call setting_bool
-    mov [cfg_healthcheck], rax
-
-    lea rdi, [name_robots]
-    mov esi, name_robots_len
-    mov edx, 1                  ; the database column default
-    call setting_bool
-    mov [cfg_robots], rax
 
     lea rdi, [name_hostname]
     mov esi, name_hostname_len

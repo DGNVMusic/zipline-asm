@@ -1,158 +1,480 @@
-; Request routing. Bodies and error shapes follow upstream.
+; Request routing (src/server/startup/routes.ts). A handler is called with the
+; decoded path parameter in (rdi, rsi) and fills `response` itself.
 
 %include "macros.inc"
 %include "structs.inc"
 %include "http.inc"
+%include "db.inc"
+%include "app.inc"
 
-extern mem_eq, sb_init, sb_put, json_escape, arena_alloc
-extern cfg_healthcheck, cfg_robots
+extern request, response
+extern req_arena, req_query, req_query_len, ralloc, sb_new
+extern reply_json, reply_text, reply_redirect, not_found, api_error, api_internal
+extern sb_put, pct_decode, pct_encode, mem_eq
+extern db_ping, db_arena_ready, db_exec, db_q, db_params, cfg_db_enabled
+extern st_healthcheck, st_robots, st_files_route, st_urls_route
+extern api_setup_get, api_setup_post, api_login, api_logout, api_user_get
+extern api_token_get, api_token_patch, api_sessions_get, api_sessions_delete
+extern api_upload, api_file_password
+extern api_urls_create, api_urls_list, api_url_get, api_url_patch, api_url_delete
+extern api_url_password, urls_route
+extern raw_serve, files_route, view_file, view_url
 
-%define BODY_MAX 65536
+%define M_GET    1
+%define M_POST   2
+%define M_PATCH  4
+%define M_DELETE 8
+%define PARAM_MAX 1024
 
 section .rodata
 LSTR m_get, "GET"
 LSTR m_head, "HEAD"
-LSTR p_healthcheck, "/api/healthcheck"
-LSTR p_robots, "/robots.txt"
-LSTR p_api, "/api/"
-LSTR type_json, "application/json; charset=utf-8"
-LSTR type_text, "text/plain; charset=utf-8"
-; TODO(phase 3): upstream also runs SELECT 1 and answers E6003 when it fails.
+LSTR m_post, "POST"
+LSTR m_patch, "PATCH"
+LSTR m_delete, "DELETE"
 LSTR body_pass, '{"pass":true}'
-LSTR body_healthcheck_off, '{"error":"E9002: Not found","code":9002,"statusCode":404}'
 LSTR body_robots, {"User-Agent: *", 10, "Disallow: /"}
-LSTR body_not_found, "Not Found"
-LSTR body_internal, "Internal Server Error"
-LSTR api404_open, '{"message":"Route '
-LSTR api404_mid, ':'
-LSTR api404_close, ' not found","error":"Not Found","statusCode":404}'
+LSTR l_dashboard, "/dashboard"
+LSTR l_raw, "/raw/"
+LSTR n_dashboard, "dashboard"
+
+SQL sql_is_url, `SELECT 1 FROM "Url" WHERE "code" = $1 OR "vanity" = $1 LIMIT 1`
+
+; ROUTE method, pattern, handler: a ':' stands for one path segment
+%macro ROUTE 3
+section .rodata
+%%pattern: db %2
+%%len equ $ - %%pattern
+section .data
+    dq %1, %%pattern, %%len, %3
+%endmacro
+%define ROUTE_size 32
+
+section .data
+align 8
+table:
+    ROUTE M_GET,    "/api/healthcheck",            healthcheck
+    ROUTE M_GET,    "/api/setup",                  api_setup_get
+    ROUTE M_POST,   "/api/setup",                  api_setup_post
+    ROUTE M_POST,   "/api/auth/login",             api_login
+    ROUTE M_GET,    "/api/auth/logout",            api_logout
+    ROUTE M_GET,    "/api/user",                   api_user_get
+    ROUTE M_GET,    "/api/user/token",             api_token_get
+    ROUTE M_PATCH,  "/api/user/token",             api_token_patch
+    ROUTE M_GET,    "/api/user/sessions",          api_sessions_get
+    ROUTE M_DELETE, "/api/user/sessions",          api_sessions_delete
+    ROUTE M_POST,   "/api/upload",                 api_upload
+    ROUTE M_GET,    "/api/user/urls",              api_urls_list
+    ROUTE M_POST,   "/api/user/urls",              api_urls_create
+    ROUTE M_GET,    "/api/user/urls/:",            api_url_get
+    ROUTE M_PATCH,  "/api/user/urls/:",            api_url_patch
+    ROUTE M_DELETE, "/api/user/urls/:",            api_url_delete
+    ROUTE M_POST,   "/api/user/urls/:/password",   api_url_password
+    ROUTE M_POST,   "/api/user/files/:/password",  api_file_password
+    ROUTE M_GET,    "/robots.txt",                 robots
+    ROUTE M_GET,    "/",                           home
+    ROUTE M_GET,    "/r/:",                        short_raw
+    ROUTE M_GET,    "/raw/:",                      raw_serve
+    ROUTE M_GET | M_POST, "/view/:",               view_file
+    ROUTE M_GET | M_POST, "/view/url/:",           view_url
+table_end:
+
+section .bss align=8
+global req_method_post
+req_method_post: resq 1
+path:        resq 1
+path_len:    resq 1
+method:      resq 1             ; M_*, 0 for any other
+param:       resq 2             ; raw, then decoded
 
 section .text
 
-; REPLY status, type, body         (res in rbx)
-%macro REPLY 3
-    mov qword [rbx + RES.status], %1
-    lea rax, [%2]
-    mov [rbx + RES.ctype_ptr], rax
-    mov qword [rbx + RES.ctype_len], %2_len
-    lea rax, [%3]
-    mov [rbx + RES.body_ptr], rax
-    mov qword [rbx + RES.body_len], %3_len
-%endmacro
+; ---------------------------------------------------------- small routes ----
 
-; PATH_IS literal: eax = 1 when the request path (req in r12) equals it
-%macro PATH_IS 1
-    mov rdi, [r12 + REQ.target_ptr]
-    mov rsi, [r12 + REQ.path_len]
+healthcheck:
+    cmp qword [st_healthcheck], 0
+    je .off
+    cmp qword [cfg_db_enabled], 0
+    je .healthy
+    call db_ping
+    test rax, rax
+    jnz .unhealthy
+.healthy:
+    mov edi, 200
+    lea rsi, [body_pass]
+    mov edx, body_pass_len
+    jmp reply_json
+.off:
+    mov edi, 9002
+    jmp api_error
+.unhealthy:
+    mov edi, 6003
+    jmp api_error
+
+robots:
+    cmp qword [st_robots], 0
+    je not_found
+    mov edi, 200
+    lea rsi, [body_robots]
+    mov edx, body_robots_len
+    jmp reply_text
+
+home:
+    mov edi, 301
+    lea rsi, [l_dashboard]
+    mov edx, l_dashboard_len
+    jmp reply_redirect
+
+; GET /r/:id -> 301 /raw/:id
+short_raw:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov r13, rsi
+    imul rdi, rsi, 3
+    add rdi, 32
+    call sb_new
+    mov rbx, rax
+    mov rdi, rax
+    lea rsi, [l_raw]
+    mov edx, l_raw_len
+    call sb_put
+    mov rsi, r12
+    mov rdx, r13
+    call pct_encode
+    mov edi, 301
+    mov rsi, [rbx + SB.ptr]
+    mov rdx, [rbx + SB.len]
+    call reply_redirect
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; root_entry(id, len): files and short URLs share "/"
+root_entry:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov r13, rsi
+    mov rdi, rsi
+    cmp rdi, n_dashboard_len
+    jne .look
+    mov rdi, r12
+    mov esi, n_dashboard_len
+    lea rdx, [n_dashboard]
+    mov ecx, n_dashboard_len
+    call mem_eq
+    test eax, eax
+    jnz .missing
+.look:
+    DBP 0, r12, r13
+    DBCALL db_exec, sql_is_url, 1
+    test rax, rax
+    jnz .internal
+    mov rdi, r12
+    mov rsi, r13
+    cmp qword [db_q + PGQ.nrows], 0
+    je .file
+    call urls_route
+    jmp .out
+.file:
+    call files_route
+    jmp .out
+.missing:
+    call not_found
+    jmp .out
+.internal:
+    call api_internal
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; -------------------------------------------------------------- matching ----
+
+; match(pattern, len) -> 1 | 0, with the raw segment in `param`
+match:
+    mov r8, [path]
+    mov r9, r8
+    add r9, [path_len]              ; end of the path
+    lea r10, [rdi + rsi]            ; end of the pattern
+    mov qword [param], 0
+    mov qword [param + 8], 0
+.next:
+    cmp rdi, r10
+    jae .end
+    cmp byte [rdi], ':'
+    je .segment
+    cmp r8, r9
+    jae .no
+    mov al, [r8]
+    cmp al, [rdi]
+    jne .no
+    inc rdi
+    inc r8
+    jmp .next
+.segment:
+    mov r11, r8
+.scan:
+    cmp r8, r9
+    jae .scanned
+    cmp byte [r8], '/'
+    je .scanned
+    inc r8
+    jmp .scan
+.scanned:
+    mov rax, r8
+    sub rax, r11
+    jz .no
+    mov [param], r11
+    mov [param + 8], rax
+    inc rdi
+    jmp .next
+.end:
+    cmp r8, r9
+    jne .no
+    mov eax, 1
+    ret
+.no:
+    xor eax, eax
+    ret
+
+; decode_param() -> 1 | 0: percent-decode `param` in place of the raw segment
+decode_param:
+    push rbx
+    mov rdi, [param + 8]
+    test rdi, rdi
+    jz .yes
+    cmp rdi, PARAM_MAX
+    ja .no
+    add rdi, 8
+    call ralloc
+    mov rbx, rax
+    mov rdi, rax
+    mov rsi, [param]
+    mov rdx, [param + 8]
+    xor ecx, ecx
+    call pct_decode
+    test rax, rax
+    js .no
+    mov [param], rbx
+    mov [param + 8], rax
+.yes:
+    mov eax, 1
+    pop rbx
+    ret
+.no:
+    xor eax, eax
+    pop rbx
+    ret
+
+; shared_root() -> ZF set when both public routes are "/"
+shared_root:
+    cmp qword [st_files_route + 8], 1
+    jne .out
+    cmp qword [st_urls_route + 8], 1
+.out:
+    ret
+
+; prefixed(route, len) -> 1 when the path is "<route>/<segment>"
+prefixed:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rsi
+    cmp rbx, 1                      ; "/" adds nothing
+    jne .kept
+    xor ebx, ebx
+.kept:
+    mov r12, rdi
+    mov rax, [path_len]
+    lea rcx, [rbx + 2]
+    cmp rax, rcx
+    jb .no
+    mov rdi, [path]
+    mov rsi, rbx
+    mov rdx, r12
+    mov rcx, rbx
+    call mem_eq
+    test eax, eax
+    jz .no
+    mov r8, [path]
+    add r8, rbx
+    cmp byte [r8], '/'
+    jne .no
+    inc r8
+    mov rax, [path]
+    add rax, [path_len]
+    sub rax, r8                     ; length of the segment
+    mov [param], r8
+    mov [param + 8], rax
+    xor ecx, ecx
+.slash:
+    cmp rcx, rax
+    jae .yes
+    cmp byte [r8 + rcx], '/'
+    je .no
+    inc rcx
+    jmp .slash
+.yes:
+    mov eax, 1
+    jmp .out
+.no:
+    xor eax, eax
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; read_method(): set `method`, response.head_only and req_method_post
+read_method:
+    push rbx
+    mov qword [req_method_post], 0
+%macro METHOD 2
+    mov rdi, [request + REQ.method_ptr]
+    mov rsi, [request + REQ.method_len]
     lea rdx, [%1]
     mov ecx, %1_len
     call mem_eq
+    mov ebx, %2
     test eax, eax
+    jnz .known
 %endmacro
+    METHOD m_get, M_GET
+    METHOD m_post, M_POST
+    METHOD m_patch, M_PATCH
+    METHOD m_delete, M_DELETE
+    METHOD m_head, M_GET
+    xor ebx, ebx
+    jmp .done
+.known:
+    mov rax, [request + REQ.method_len]
+    cmp rax, m_head_len             ; HEAD or POST
+    jne .done
+    cmp ebx, M_GET
+    jne .done
+    mov qword [response + RES.head_only], 1
+.done:
+    cmp ebx, M_POST
+    jne .store
+    mov qword [req_method_post], 1
+.store:
+    mov [method], rbx
+    pop rbx
+    ret
 
-; route(req, res, arena)
-; Fills everything in res except .close, which belongs to the connection.
+; route(arena)
 FUNC route
     push rbx
     push r12
     push r13
-    push r14
-    sub rsp, SB_size
-    mov r12, rdi                ; req
-    mov rbx, rsi                ; res
-    mov r13, rdx                ; arena
-    mov qword [rbx + RES.head_only], 0
+    mov [req_arena], rdi
 
-    mov rdi, [r12 + REQ.method_ptr]
-    mov rsi, [r12 + REQ.method_len]
-    lea rdx, [m_head]
-    mov ecx, m_head_len
-    call mem_eq
-    test eax, eax
-    jz .not_head
-    mov qword [rbx + RES.head_only], 1
-    jmp .read_routes
-.not_head:
-    mov rdi, [r12 + REQ.method_ptr]
-    mov rsi, [r12 + REQ.method_len]
-    lea rdx, [m_get]
-    mov ecx, m_get_len
-    call mem_eq
-    test eax, eax
-    jz .not_found
-
-.read_routes:
-    PATH_IS p_healthcheck
-    jz .not_healthcheck
-    cmp qword [cfg_healthcheck], 0
-    je .healthcheck_off
-    REPLY 200, type_json, body_pass
-    jmp .out
-.healthcheck_off:
-    REPLY 404, type_json, body_healthcheck_off
-    jmp .out
-.not_healthcheck:
-    PATH_IS p_robots
-    jz .not_found
-    cmp qword [cfg_robots], 0
-    je .not_found
-    REPLY 200, type_text, body_robots
-    jmp .out
-
-.not_found:
-    cmp qword [r12 + REQ.path_len], p_api_len
-    jb .plain_not_found
-    mov rdi, [r12 + REQ.target_ptr]
-    mov esi, p_api_len
-    lea rdx, [p_api]
-    mov ecx, p_api_len
-    call mem_eq
-    test eax, eax
-    jz .plain_not_found
-
-    mov rdi, r13
-    mov esi, BODY_MAX
-    call arena_alloc
+    mov rax, [request + REQ.target_ptr]
+    mov [path], rax
+    mov rcx, [request + REQ.path_len]
+    mov [path_len], rcx
+    mov qword [req_query], 0
+    mov qword [req_query_len], 0
+    mov rdx, [request + REQ.target_len]
+    sub rdx, rcx
+    jbe .query_read
+    lea rax, [rax + rcx + 1]        ; past '?'
+    mov [req_query], rax
+    dec rdx
+    mov [req_query_len], rdx
+.query_read:
+    call read_method
+    cmp qword [cfg_db_enabled], 0
+    je .match
+    call db_arena_ready
     test rax, rax
     js .internal
-    mov r14, rax
-    mov rdi, rsp
-    mov rsi, rax
-    mov edx, BODY_MAX
-    call sb_init
-    lea rsi, [api404_open]
-    mov edx, api404_open_len
-    call sb_put
-    mov rsi, [r12 + REQ.method_ptr]         ; token characters only
-    mov rdx, [r12 + REQ.method_len]
-    call sb_put
-    lea rsi, [api404_mid]
-    mov edx, api404_mid_len
-    call sb_put
-    mov rsi, [r12 + REQ.target_ptr]
-    mov rdx, [r12 + REQ.target_len]
-    call json_escape
-    lea rsi, [api404_close]
-    mov edx, api404_close_len
-    call sb_put
 
-    mov qword [rbx + RES.status], 404
-    lea rax, [type_json]
-    mov [rbx + RES.ctype_ptr], rax
-    mov qword [rbx + RES.ctype_len], type_json_len
-    mov [rbx + RES.body_ptr], r14
-    mov rax, [rsp + SB.len]
-    mov [rbx + RES.body_len], rax
+.match:
+    lea rbx, [table]
+.entry:
+    lea rax, [table_end]
+    cmp rbx, rax
+    jae .public
+    mov rax, [method]
+    test [rbx], rax
+    jz .skip
+    mov rdi, [rbx + 8]
+    mov rsi, [rbx + 16]
+    call match
+    test eax, eax
+    jnz .found
+.skip:
+    add rbx, ROUTE_size
+    jmp .entry
+.found:
+    mov rbx, [rbx + 24]
+    jmp .call
+
+    ; the configurable routes of files and short URLs
+.public:
+    cmp qword [method], M_GET
+    jne .missing
+    call shared_root
+    jne .separate
+    mov rdi, [st_files_route]
+    mov esi, 1
+    call prefixed
+    lea rbx, [root_entry]
+    test eax, eax
+    jnz .call
+    jmp .missing
+.separate:
+    ; a route under a prefix is tried before one at the root
+    lea r12, [st_files_route]
+    lea r13, [files_route]
+    lea rbx, [urls_route]
+    cmp qword [st_files_route + 8], 1
+    jne .first
+    lea r12, [st_urls_route]
+    lea r13, [urls_route]
+    lea rbx, [files_route]
+.first:
+    mov rdi, [r12]
+    mov rsi, [r12 + 8]
+    call prefixed
+    test eax, eax
+    jz .second
+    mov rbx, r13
+    jmp .call
+.second:
+    lea rax, [st_files_route]
+    cmp r12, rax
+    lea r12, [st_urls_route]
+    je .try
+    lea r12, [st_files_route]
+.try:
+    mov rdi, [r12]
+    mov rsi, [r12 + 8]
+    call prefixed
+    test eax, eax
+    jz .missing
+
+.call:
+    call decode_param
+    test eax, eax
+    jz .missing
+    mov rdi, [param]
+    mov rsi, [param + 8]
+    call rbx
     jmp .out
-
-.plain_not_found:
-    REPLY 404, type_text, body_not_found
+.missing:
+    call not_found
     jmp .out
 .internal:
-    REPLY 500, type_text, body_internal
+    call api_internal
 .out:
-    add rsp, SB_size
-    pop r14
     pop r13
     pop r12
     pop rbx

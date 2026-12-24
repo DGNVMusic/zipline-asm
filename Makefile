@@ -6,31 +6,56 @@ LDFLAGS   := -static -nostdlib -z noexecstack
 INCLUDES  := $(wildcard include/*.inc tests/unit/*.inc)
 OBJ       := $(patsubst %.asm,build/%.o,$(sort $(wildcard src/*.asm src/*/*.asm)))
 TEST_OBJ  := $(patsubst %.asm,build/%.o,$(sort $(wildcard tests/unit/*.asm)))
+LIB_OBJ   := $(filter-out build/src/start.o,$(OBJ))
+# The TypeScript original, whose node_modules the differential test borrows.
+UPSTREAM  ?= ../zipline
 
-.PHONY: all test unit purity integration clean
+.PHONY: all test unit purity integration differential database clean
 
 all: build/zipline
 
 build/zipline: $(OBJ)
 	$(LD) $(LDFLAGS) -o $@ $^
 
-build/unit-tests: $(TEST_OBJ) $(filter-out build/src/start.o,$(OBJ))
+build/unit-tests: $(TEST_OBJ) $(LIB_OBJ)
 	$(LD) $(LDFLAGS) -o $@ $^
+
+build/cryptool build/dbtool: build/%: build/tests/tool/%.o $(LIB_OBJ)
+	$(LD) $(LDFLAGS) -o $@ $^
+
+build/src/db/migrations.o: $(wildcard assets/drizzle/*/migration.sql assets/sql/*.sql)
 
 build/%.o: %.asm $(INCLUDES)
 	@mkdir -p $(@D)
 	$(NASM) $(NASMFLAGS) -o $@ $<
 
-test: unit purity integration
+test: unit purity integration differential database
 
 unit: build/unit-tests
 	build/unit-tests
 
-purity: build/zipline build/unit-tests
-	sh tests/check_purity.sh build/zipline build/unit-tests
+purity: build/zipline build/unit-tests build/cryptool build/dbtool
+	sh tests/check_purity.sh $^
 
 integration: build/zipline
 	python3 -I tests/integration/test_server.py build/zipline
+
+differential: build/zipline build/cryptool build/dbtool
+	@if command -v node >/dev/null; then \
+	    node tests/differential/json.cjs build/dbtool; \
+	else \
+	    echo "JSON differential tests SKIPPED: need node"; \
+	fi
+	@if command -v node >/dev/null && [ -d $(UPSTREAM)/node_modules/argon2 ]; then \
+	    node tests/differential/crypto.cjs build/cryptool $(abspath $(UPSTREAM)); \
+	else \
+	    echo "differential tests SKIPPED: need node and $(UPSTREAM)/node_modules"; \
+	fi
+	python3 -I tests/differential/app.py build/zipline $(abspath $(UPSTREAM))
+
+database: build/zipline build/dbtool
+	python3 -I tests/database/test_database.py build/zipline build/dbtool $(abspath $(UPSTREAM))
+	python3 -I tests/database/test_app.py build/zipline
 
 clean:
 	rm -rf build

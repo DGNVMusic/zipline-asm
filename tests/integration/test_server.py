@@ -16,6 +16,7 @@ import unittest
 from email.utils import parsedate_to_datetime
 
 BINARY = os.path.abspath(sys.argv.pop(1))
+SCRATCH = tempfile.TemporaryDirectory()
 
 
 def free_port():
@@ -30,7 +31,15 @@ class Server:
         self.log = tempfile.TemporaryFile()
         self.process = subprocess.Popen(
             [BINARY],
-            env={"CORE_PORT": str(self.port), "ZIPLINE_WORKERS": str(workers), **env},
+            # without a database only the routes that need none work
+            env={
+                "CORE_PORT": str(self.port),
+                "ZIPLINE_WORKERS": str(workers),
+                "ZIPLINE_NO_DATABASE": "1",
+                "DATASOURCE_LOCAL_DIRECTORY": os.path.join(SCRATCH.name, "uploads"),
+                "CORE_TEMP_DIRECTORY": os.path.join(SCRATCH.name, "tmp"),
+                **env,
+            },
             stdout=self.log,
             stderr=self.log,
         )
@@ -161,11 +170,17 @@ class Routes(unittest.TestCase):
         self.assertEqual(json.loads(body)["message"], f"Route GET:{path} not found")
 
     def test_other_not_found(self):
-        for path in ("/", "/api", "/robots.txt/", "/API/healthcheck"):
+        for path in ("/nothing", "/api", "/robots.txt/", "/API/healthcheck", "/raw/", "/raw/a/b"):
             with self.subTest(path):
                 status, _, body = self.get(path)
                 self.assertEqual((status, body), (404, b"Not Found"))
         self.assertEqual(self.get("/robots.txt", "POST")[0], 404)
+
+    def test_redirects(self):
+        for path, location in (("/", "/dashboard"), ("/r/a%20b.txt", "/raw/a%20b.txt")):
+            with self.subTest(path):
+                status, headers, _ = self.get(path)
+                self.assertEqual((status, headers["location"]), (301, location))
 
     def test_head_sends_no_body(self):
         raw = self.server.exchange(request("/robots.txt", "HEAD"))
@@ -210,7 +225,7 @@ class Routes(unittest.TestCase):
     def test_response_survives_an_unread_body(self):
         # Closing with unread input would reset the connection; we must not.
         body = b"x" * 200_000
-        head = f"POST /api/upload HTTP/1.1\r\nHost: t\r\nContent-Length: {len(body)}\r\n\r\n"
+        head = f"POST /api/nothing HTTP/1.1\r\nHost: t\r\nContent-Length: {len(body)}\r\n\r\n"
         for _ in range(5):
             status, headers, _ = parse(self.server.exchange(head.encode() + body))
             self.assertEqual((status, headers["connection"]), (404, "close"))
@@ -345,6 +360,9 @@ class Settings(unittest.TestCase):
         self.refuses("CORE_PORT must be", CORE_PORT="70000")
         self.refuses("ZIPLINE_WORKERS must be", ZIPLINE_WORKERS="0")
         self.refuses("unsupported CORE_HOSTNAME", CORE_HOSTNAME="::")
+
+    def test_database_is_required(self):
+        self.refuses("no database configured", ZIPLINE_NO_DATABASE="")
 
     def test_port_in_use(self):
         with socket.socket() as s:

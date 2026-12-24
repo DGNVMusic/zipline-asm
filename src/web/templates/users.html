@@ -1,0 +1,16 @@
+{{>head}}
+<h1>{{%layout:nav.users}}</h1>
+<form class="card" method="post">
+<h2>{{%common:actions.create}}</h2>
+<div class="fields">
+<label>{{%settings:user.form.username.label}}<input name="username" required autocomplete="off"></label>
+<label>{{%settings:user.form.password.label}}<input type="password" name="password" required autocomplete="new-password"></label>
+<label>Role<select name="role">{{#roles}}<option{{#selected}} selected{{/selected}}>{{id}}</option>{{/roles}}</select></label>
+</div>
+<button class="primary" name="action" value="create">{{%common:actions.create}}</button>
+</form>
+<section class="card"><table>
+<tr><th>{{%settings:user.form.username.label}}</th><th>Role</th><th>{{%files:table.columns.createdAt}}</th></tr>
+{{#users}}<tr><td><a href="/dashboard/admin/users/{{id}}">{{username}}</a></td><td>{{role}}</td><td>{{createdAt|date}}</td></tr>{{/users}}
+</table></section>
+{{>foot}}

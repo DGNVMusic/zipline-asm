@@ -32,3 +32,134 @@ if (drop) {
   });
   document.addEventListener('paste', (event) => take(event.clipboardData.files));
 }
+
+// A picture is sent as a data URL in an ordinary field.
+const avatar = document.querySelector('form[data-avatar]');
+if (avatar) {
+  const save = avatar.querySelector('button[value=avatar]');
+  avatar.querySelector('input[type=file]').addEventListener('change', (event) => {
+    const file = event.target.files[0];
+    save.disabled = true;
+    if (!file) return;
+    const reader = new FileReader();
+    reader.addEventListener('load', () => {
+      avatar.elements.avatar.value = reader.result;
+      save.disabled = false;
+    });
+    reader.readAsDataURL(file);
+  });
+}
+
+// An export of another server is JSON, too large for a form field.
+const importing = document.querySelector('form[data-import]');
+if (importing) {
+  const shown = importing.querySelector('[data-import-result]');
+  importing.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const { version, merge, export: chosen } = importing.elements;
+    if (!window.confirm('Import ' + chosen.files[0].name + '?')) return;
+    shown.textContent = '…';
+    try {
+      const data = JSON.parse(await chosen.files[0].text());
+      const body =
+        version.value === '4'
+          ? { export4: data, config: { mergeCurrentUser: merge.value || null } }
+          : { export3: data, ...(merge.value && { importFromUser: merge.value }) };
+      const response = await fetch('/api/server/import/v' + version.value, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      shown.textContent = JSON.stringify(await response.json(), null, 2);
+    } catch (error) {
+      shown.textContent = String(error);
+    }
+  });
+}
+
+// Files at or over the server's chunk threshold are sent in pieces.
+const sizeOf = (text) => {
+  const [, number, unit] = /^\s*([\d.]+)\s*([kmgt]?)b?\s*$/i.exec(text) || [];
+  return Math.floor(Number(number) * 1024 ** ' kmgt'.indexOf(unit.toLowerCase() || ' '));
+};
+
+const uploading = document.querySelector('form[data-upload]');
+if (uploading) {
+  let chunks = null;
+  fetch('/api/server/public')
+    .then((response) => response.json())
+    .then(({ chunks: told }) => {
+      if (told.enabled) chunks = { max: sizeOf(told.max), size: sizeOf(told.size) };
+    })
+    .catch(() => {}); // the plain form still works
+
+  const input = uploading.querySelector('input[type=file]');
+  const progress = uploading.querySelector('[data-progress]');
+  const uploaded = document.querySelector('[data-uploaded]');
+
+  const send = async (path, headers, file) => {
+    const body = new FormData();
+    body.append('file', file.part, file.name);
+    const response = await fetch(path, { method: 'POST', headers, body });
+    const reply = await response.json();
+    if (!response.ok) throw new Error(reply.error);
+    return reply;
+  };
+
+  const sendInPieces = async (options, file) => {
+    let token;
+    let reply;
+    for (let start = 0; start < file.size; start += chunks.size) {
+      const end = Math.min(start + chunks.size, file.size);
+      progress.textContent = `${file.name}: ${Math.floor((start / file.size) * 100)}%`;
+      reply = await send(
+        '/api/upload/partial',
+        {
+          ...options,
+          ...(token && { 'x-zipline-p-token': token }),
+          'x-zipline-p-filename': encodeURIComponent(file.name),
+          'x-zipline-p-content-type': file.type || 'application/octet-stream',
+          'x-zipline-p-content-length': String(file.size),
+          'x-zipline-p-lastchunk': String(end === file.size),
+          'content-range': `bytes ${start}-${end - 1}/${file.size}`,
+        },
+        { part: file.slice(start, end), name: file.name },
+      );
+      token = reply.partialToken;
+    }
+    return reply;
+  };
+
+  uploading.addEventListener('submit', async (event) => {
+    const files = [...input.files];
+    if (!chunks || !files.some((file) => file.size >= chunks.max)) return;
+    event.preventDefault();
+
+    const options = {};
+    for (const [name, value] of new FormData(uploading)) {
+      if (name !== 'file' && value) options[name] = value;
+    }
+    const button = uploading.querySelector('button');
+    button.disabled = true;
+    uploaded.hidden = false;
+    try {
+      for (const file of files) {
+        const reply =
+          file.size >= chunks.max
+            ? await sendInPieces(options, file)
+            : await send('/api/upload', options, { part: file, name: file.name });
+        for (const { url } of reply.files) {
+          const link = Object.assign(document.createElement('a'), { href: url, textContent: url });
+          const row = document.createElement('p');
+          row.append(link);
+          uploaded.append(row);
+        }
+      }
+      progress.textContent = '';
+      input.value = '';
+    } catch (error) {
+      progress.textContent = error.message;
+    }
+    button.disabled = false;
+  });
+}

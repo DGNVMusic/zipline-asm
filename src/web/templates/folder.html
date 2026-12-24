@@ -1,0 +1,32 @@
+{{>head}}
+{{#folder}}<h1>{{name}}</h1>
+<p class="row"><a class="button" href="/dashboard/folders">← {{%layout:nav.folders}}</a>
+<a class="button" href="/api/user/folders/{{id}}/export">ZIP</a>
+{{#public}}<a class="button" href="/folder/{{id}}" target="_blank" rel="noopener">{{%common:actions.open}}</a><button type="button" data-copy="/folder/{{id}}">{{%common:actions.copy}}</button>{{/public}}</p>
+<form class="card" method="post">
+<div class="fields">
+<label>Name<input name="name" value="{{name}}" required></label>
+<label>Parent folder<select name="parentId"><option value="">—</option>{{#parents}}<option value="{{id}}"{{#selected}} selected{{/selected}}>{{name}}</option>{{/parents}}</select></label>
+</div>
+<label class="check"><input type="checkbox" name="isPublic"{{#public}} checked{{/public}}>Public</label>
+<button class="primary" name="action" value="save">{{%common:actions.save}}</button>
+</form>
+{{?children}}<section class="card"><h2>{{%layout:nav.folders}}</h2><p class="row">{{#children}}<a class="button" href="/dashboard/folders/{{id}}">{{name}}</a>{{/children}}</p></section>{{/children}}
+<section class="card">
+<h2>{{%files:page.title}}</h2>
+{{?files}}<table>
+{{#files}}<tr><td><a href="/dashboard/files/{{id}}">{{name}}</a></td><td>{{size|bytes}}</td><td>{{createdAt|date}}</td>
+<td><form method="post"><input type="hidden" name="id" value="{{id}}"><button name="action" value="remove">{{%common:actions.remove}}</button></form></td></tr>{{/files}}
+</table>{{/files}}
+{{^files}}<p class="muted">{{%files:views.noFiles}}</p>{{/files}}
+{{?addable}}<form method="post" class="row"><select name="file">{{#addable}}<option value="{{id}}">{{name}}</option>{{/addable}}</select><button name="action" value="add">{{%files:table.selection.addToFolder}}</button></form>{{/addable}}
+</section>
+<form class="card" method="post" data-confirm="{{%common:actions.delete}}: {{name}}?">
+<h2>{{%common:actions.delete}}</h2>
+<div class="fields">
+<label>Contents<select name="childrenAction"><option value="root">Move out of the folder</option><option value="folder">Move into another folder</option><option value="cascade">Delete subfolders, keep files</option><option value="cascade-files">Delete subfolders and files</option></select></label>
+<label>Other folder<select name="targetFolderId"><option value="">—</option>{{#parents}}<option value="{{id}}">{{name}}</option>{{/parents}}</select></label>
+</div>
+<button class="danger" name="action" value="delete">{{%common:actions.delete}}</button>
+</form>{{/folder}}
+{{>foot}}

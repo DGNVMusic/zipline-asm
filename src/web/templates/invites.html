@@ -1,0 +1,16 @@
+{{>head}}
+<h1>{{%layout:nav.invites}}</h1>
+<form class="card row" method="post">
+<select name="expiresAt" aria-label="expires"><option value="1h">{{%upload:options.expirations.hour1}}</option><option value="1d">{{%upload:options.expirations.day1}}</option><option value="7d" selected>{{%upload:options.expirations.days7}}</option><option value="30d">{{%upload:options.expirations.month1}}</option><option value="never">{{%upload:options.expirations.never}}</option></select>
+<input type="number" min="1" name="maxUses" placeholder="{{%upload:options.maxViews.label}}" aria-label="uses">
+<button class="primary" name="action" value="create">{{%common:actions.create}}</button>
+</form>
+<section class="card">
+{{?list}}<table>
+<tr><th>Code</th><th>Uses</th><th>{{%files:table.columns.createdAt}}</th><th>Expires</th><th></th></tr>
+{{#list}}<tr><td><code>{{code}}</code></td><td>{{uses}}{{#maxUses}} / {{maxUses}}{{/maxUses}}</td><td>{{createdAt|date}}</td><td>{{#expiresAt}}{{expiresAt|date}}{{/expiresAt}}{{^expiresAt}}—{{/expiresAt}}</td>
+<td><form class="row" method="post"><input type="hidden" name="id" value="{{id}}"><button type="button" data-copy="{{link}}">{{%common:actions.copy}}</button><button class="danger" name="action" value="delete" data-confirm="{{%common:actions.delete}}?">{{%common:actions.delete}}</button></form></td></tr>{{/list}}
+</table>{{/list}}
+{{^list}}<p class="muted">{{%common:table.noRecords}}</p>{{/list}}
+</section>
+{{>foot}}

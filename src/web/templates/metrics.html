@@ -1,0 +1,21 @@
+{{>head}}
+<h1>{{%layout:nav.metrics}}</h1>
+<form class="card row" method="get">
+<input type="date" name="from" value="{{from}}" aria-label="from">
+<input type="date" name="to" value="{{to}}" aria-label="to">
+<label class="check"><input type="checkbox" name="all" value="true"{{#all}} checked{{/all}}>All time</label>
+<button>🔍</button>
+</form>
+<div class="charts">{{#charts}}<section class="card">
+<h2>{{title}}: {{#size}}{{last|bytes}}{{/size}}{{^size}}{{last}}{{/size}}</h2>
+<svg class="chart" viewBox="0 0 600 150" preserveAspectRatio="none" role="img" aria-label="{{title}}"><polyline points="{{points}}"/></svg>
+<p class="muted">max {{#size}}{{top|bytes}}{{/size}}{{^size}}{{top}}{{/size}}</p>
+</section>{{/charts}}</div>
+{{^charts}}<p class="muted">{{%common:table.noRecords}}</p>{{/charts}}
+{{?types}}<section class="card">
+<h2>{{%dashboard:fileTypes.title}}</h2>
+<table>{{#types}}<tr><td>{{type}}</td><td>{{sum}}</td><td class="wide"><svg class="bar" viewBox="0 0 100 10" preserveAspectRatio="none"><rect width="{{share}}" height="10"/></svg></td></tr>{{/types}}</table>
+</section>{{/types}}
+{{#stats}}{{#latest}}{{#data}}{{?filesUsers}}<section class="card"><h2>{{%layout:nav.users}}: {{%files:page.title}}</h2><table>{{#filesUsers}}<tr><td>{{username}}</td><td>{{sum}}</td><td>{{storage|bytes}}</td><td>{{views}}</td></tr>{{/filesUsers}}</table></section>{{/filesUsers}}
+{{?urlsUsers}}<section class="card"><h2>{{%layout:nav.users}}: {{%layout:nav.urls}}</h2><table>{{#urlsUsers}}<tr><td>{{username}}</td><td>{{sum}}</td><td>{{views}}</td></tr>{{/urlsUsers}}</table></section>{{/urlsUsers}}{{/data}}{{/latest}}{{/stats}}
+{{>foot}}

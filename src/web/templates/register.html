@@ -1,0 +1,14 @@
+{{>head}}
+<h1>{{site}}</h1>
+{{#inviter}}<p class="muted">{{inviter}} invited you.</p>{{/inviter}}
+{{#open}}<form class="card" method="post">
+<input type="hidden" name="code" value="{{code}}">
+<label>{{%settings:user.form.username.label}}<input name="username" required autocomplete="username"></label>
+<label>{{%settings:user.form.password.label}}<input type="password" name="password" required autocomplete="new-password"></label>
+{{#tos}}<details><summary>Terms of service</summary><pre class="wrap">{{tos}}</pre></details>
+<label class="check"><input type="checkbox" required>I accept the terms of service</label>{{/tos}}
+<button class="primary" name="action" value="register">{{%common:actions.create}}</button>
+</form>{{/open}}
+{{^open}}<p class="card">Registration is closed.</p>{{/open}}
+<p class="muted"><a href="/auth/login">{{%common:actions.continue}}</a></p>
+{{>foot}}

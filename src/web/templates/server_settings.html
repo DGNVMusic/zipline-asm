@@ -1,0 +1,13 @@
+{{>head}}
+<h1>{{%layout:userMenu.serverSettings}}</h1>
+<p class="muted">Settings set by the environment are shown but cannot be changed here. Empty means the default.</p>
+<form method="post">
+{{#groups}}<section class="card"><h2>{{name}}</h2><div class="fields">
+{{#fields}}<label>{{key}}<input type="hidden" name="t.{{key}}" value="{{kind}}"><input type="hidden" name="o.{{key}}" value="{{value}}">
+{{#bool}}<select name="s.{{key}}"{{#locked}} disabled{{/locked}}><option value="true"{{#on}} selected{{/on}}>true</option><option value="false"{{^on}} selected{{/on}}>false</option></select>{{/bool}}
+{{#area}}<textarea class="small" name="s.{{key}}"{{#locked}} disabled{{/locked}}>{{value}}</textarea>{{/area}}
+{{#line}}<input name="s.{{key}}" value="{{value}}"{{#locked}} disabled{{/locked}}>{{/line}}</label>{{/fields}}
+</div></section>{{/groups}}
+{{?groups}}<p><button class="primary" name="action" value="save">{{%common:actions.save}}</button></p>{{/groups}}
+</form>
+{{>foot}}

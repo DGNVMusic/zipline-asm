@@ -1,0 +1,35 @@
+{{>head}}
+<h1>{{%settings:fileView.title}}</h1>
+<p class="row"><a class="button" href="/dashboard/settings">← {{%settings:title}}</a></p>
+<form class="card" method="post" action="">
+<label class="check"><input type="checkbox" name="enabled"{{#on}}{{#enabled}} checked{{/enabled}}{{/on}}>{{%settings:fileView.enabled.label}}</label>
+<label class="check"><input type="checkbox" name="disableTextFiles"{{#on}}{{#disableTextFiles}} checked{{/disableTextFiles}}{{/on}}>{{%settings:fileView.disableTextFiles.label}}</label>
+<label class="check"><input type="checkbox" name="showMimetype"{{#on}}{{#showMimetype}} checked{{/showMimetype}}{{/on}}>{{%settings:fileView.showMimetype.label}}</label>
+<label class="check"><input type="checkbox" name="showTags"{{#on}}{{#showTags}} checked{{/showTags}}{{/on}}>{{%settings:fileView.showTags.label}}</label>
+<label class="check"><input type="checkbox" name="showFolder"{{#on}}{{#showFolder}} checked{{/showFolder}}{{/on}}>{{%settings:fileView.showFolder.label}}</label>
+<label class="check"><input type="checkbox" name="embed"{{#on}}{{#embed}} checked{{/embed}}{{/on}}>{{%settings:fileView.embed.label}}</label>
+<label class="check"><input type="checkbox" name="embedMediaOnly"{{#on}}{{#embedMediaOnly}} checked{{/embedMediaOnly}}{{/on}}>{{%settings:fileView.embedMediaOnly.label}}</label>
+<div class="fields">
+<label>{{%settings:fileView.align.label}}<select name="align">{{#aligns}}<option value="{{id}}"{{#selected}} selected{{/selected}}>{{id}}</option>{{/aligns}}</select></label>
+<label>{{%settings:fileView.embedTitle.label}}<input name="embedTitle" value="{{#view}}{{embedTitle}}{{/view}}"></label>
+<label>{{%settings:fileView.embedDescription.label}}<input name="embedDescription" value="{{#view}}{{embedDescription}}{{/view}}"></label>
+<label>{{%settings:fileView.embedSiteName.label}}<input name="embedSiteName" value="{{#view}}{{embedSiteName}}{{/view}}"></label>
+<label>{{%settings:fileView.embedColor.label}}<input name="embedColor" value="{{#view}}{{embedColor}}{{/view}}"></label>
+</div>
+<label>{{%settings:fileView.content.label}}<textarea class="small" name="content">{{#view}}{{content}}{{/view}}</textarea><small>{{%settings:fileView.variablesHint}}</small></label>
+<button class="primary" name="action" value="view">{{%common:actions.save}}</button>
+</form>
+<form class="card" method="post" data-avatar>
+<h2>{{%settings:avatar.title}}</h2>
+{{#avatar}}<p><img class="avatar" src="{{avatar}}" alt="{{%settings:avatar.currentAlt}}"></p>{{/avatar}}
+<label>{{%settings:avatar.placeholder}}<input type="file" accept="image/png,image/jpeg,image/gif,image/webp"></label>
+<input type="hidden" name="avatar">
+<div class="row"><button class="primary" name="action" value="avatar" disabled>{{%common:actions.save}}</button>
+<button class="danger" name="action" value="noavatar">{{%settings:avatar.remove}}</button></div>
+</form>
+<form class="card" method="post">
+<h2>{{%settings:quickLinks.title}}</h2>
+<p class="row">{{#links}}<label class="check"><input type="checkbox" name="link" value="{{id}}"{{#checked}} checked{{/checked}}>{{title}}</label>{{/links}}</p>
+<button class="primary" name="action" value="links">{{%common:actions.save}}</button>
+</form>
+{{>foot}}

@@ -1,0 +1,26 @@
+{{>head}}
+<h1>{{%fileRequests:form.editTitle}}</h1>
+<p class="row"><a class="button" href="/dashboard/requests">← {{%fileRequests:title}}</a></p>
+{{#request}}<form class="card" method="post">
+<p class="row"><a href="{{link}}" target="_blank" rel="noopener">{{link}}</a><button type="button" data-copy="{{link}}">{{%fileRequests:copy}}</button></p>
+<div class="fields">
+<label>{{%fileRequests:form.name}}<input name="name" maxlength="120" required value="{{name}}"></label>
+<label>{{%fileRequests:form.vanity}}<input name="vanity" maxlength="100" pattern="[a-zA-Z0-9_\-]*" value="{{vanity}}"><small>{{%fileRequests:form.vanityHelp}}</small></label>
+<label>{{%fileRequests:form.description}}<input name="description" maxlength="2000" value="{{description}}"><small>{{%fileRequests:form.descriptionHelp}}</small></label>
+<label>{{%fileRequests:form.folder}}<select name="folderId"><option value="">{{%fileRequests:form.rootFolder}}</option>{{#folderOptions}}<option value="{{id}}"{{#selected}} selected{{/selected}}>{{name}}</option>{{/folderOptions}}</select></label>
+<label>{{%fileRequests:form.maxFiles}}<input type="number" min="1" name="maxFiles" value="{{maxFiles}}"></label>
+<label>{{%fileRequests:form.storageLimit}} (MB)<input type="number" min="0" step="any" name="maxBytes" value="{{maxMB}}"></label>
+<label>{{%fileRequests:form.closeSize}} (MB)<input type="number" min="0" step="any" name="closeAtBytes" value="{{closeMB}}"></label>
+<label>{{%fileRequests:form.expiresAt}} (UTC)<input type="datetime-local" name="expiresAt" value="{{expires}}"><small>{{%fileRequests:form.expiresAtHelp}}</small></label>
+<label>{{%fileRequests:form.allowedTypes}}<input name="allowedTypes" value="{{types}}" placeholder="{{%fileRequests:form.allowedTypesPlaceholder}}"></label>
+<label>{{%fileRequests:form.password}}<input type="password" name="password" maxlength="256" autocomplete="new-password"><small>{{%fileRequests:form.passwordHelp}}</small></label>
+</div>
+{{#passwordProtected}}<label class="check"><input type="checkbox" name="removePassword">{{%fileRequests:form.removePassword}}</label>{{/passwordProtected}}
+{{?tagOptions}}<p class="row">{{#tagOptions}}<label class="check"><input type="checkbox" name="tag" value="{{id}}"{{#checked}} checked{{/checked}}>{{name}}</label>{{/tagOptions}}</p>{{/tagOptions}}
+<label class="check"><input type="checkbox" name="enabled"{{#enabled}} checked{{/enabled}}>{{%fileRequests:form.enabled}}</label>
+<label class="check"><input type="checkbox" name="showReceivedFiles"{{#showReceivedFiles}} checked{{/showReceivedFiles}}>{{%fileRequests:form.showReceivedFiles}}</label>
+<label class="check"><input type="checkbox" name="allowUploaderInfo"{{#allowUploaderInfo}} checked{{/allowUploaderInfo}}>{{%fileRequests:form.allowUploaderInfo}}</label>
+<label class="check"><input type="checkbox" name="allowUploadOptions"{{#allowUploadOptions}} checked{{/allowUploadOptions}}>{{%fileRequests:form.allowUploadOptions}}</label>
+<button class="primary" name="action" value="save">{{%fileRequests:form.save}}</button>
+</form>{{/request}}
+{{>foot}}

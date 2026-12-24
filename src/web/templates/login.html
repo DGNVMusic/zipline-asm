@@ -9,4 +9,5 @@
 <input name="code" inputmode="numeric" autocomplete="one-time-code" required autofocus></label>
 {{/totp}}<button class="primary">{{%auth:login.submit}}</button>
 </form>
-{{>foot}}
+{{#registration}}<p class="muted"><a href="/auth/register">{{%auth:register.submit}}</a></p>
+{{/registration}}{{>foot}}

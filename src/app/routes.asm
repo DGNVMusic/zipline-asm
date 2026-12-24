@@ -40,6 +40,10 @@ extern api_settings_get, api_settings_patch
 extern api_instance_stats, api_public_folder
 extern api_clear_temp, api_zeros_list, api_zeros_clear, api_requery_size, api_thumbnails
 extern api_server_public, api_server_web, api_themes, api_server_status, api_version
+extern page_folders, page_folder, page_tags, page_requests, page_request_edit, page_metrics
+extern page_users, page_user_edit, page_invites, page_server_settings, page_server_actions
+extern page_public_folder, page_register, page_view_settings, page_exports, page_organise
+extern api_server_export, api_server_import3, api_server_import4
 extern api_folder_export, api_export_list, api_export_create, api_export_delete
 extern api_incomplete_list, api_incomplete_delete
 extern api_files_list, api_recent, api_stats, api_file_get, api_file_patch
@@ -137,6 +141,9 @@ table:
     ROUTE M_GET,    "/api/server/public",          api_server_public
     ROUTE M_GET,    "/api/server/settings/web",    api_server_web
     ROUTE M_GET,    "/api/server/themes",          api_themes
+    ROUTE M_GET,    "/api/server/export",          api_server_export
+    ROUTE M_POST,   "/api/server/import/v3",       api_server_import3
+    ROUTE M_POST,   "/api/server/import/v4",       api_server_import4
     ROUTE M_GET,    "/api/server/status",          api_server_status
     ROUTE M_GET,    "/api/version",                api_version
     ROUTE M_GET,    "/api/stats",                  api_instance_stats
@@ -182,6 +189,22 @@ table:
     ROUTE M_POST,   "/dashboard/settings/sessions", page_settings_sessions
     ROUTE M_POST,   "/dashboard/settings/appearance", page_settings_appearance
     ROUTE M_GET,    "/dashboard/settings/uploader", page_uploader
+    ROUTE M_GET | M_POST, "/dashboard/folders",    page_folders
+    ROUTE M_GET | M_POST, "/dashboard/folders/:",  page_folder
+    ROUTE M_GET | M_POST, "/dashboard/tags",       page_tags
+    ROUTE M_GET | M_POST, "/dashboard/requests",   page_requests
+    ROUTE M_GET | M_POST, "/dashboard/requests/:", page_request_edit
+    ROUTE M_GET,    "/dashboard/metrics",          page_metrics
+    ROUTE M_GET | M_POST, "/dashboard/files/:/organise", page_organise
+    ROUTE M_GET | M_POST, "/dashboard/settings/view", page_view_settings
+    ROUTE M_GET | M_POST, "/dashboard/settings/exports", page_exports
+    ROUTE M_GET | M_POST, "/dashboard/admin/users", page_users
+    ROUTE M_GET | M_POST, "/dashboard/admin/users/:", page_user_edit
+    ROUTE M_GET | M_POST, "/dashboard/admin/invites", page_invites
+    ROUTE M_GET | M_POST, "/dashboard/admin/settings", page_server_settings
+    ROUTE M_GET | M_POST, "/dashboard/admin/actions", page_server_actions
+    ROUTE M_GET | M_POST, "/auth/register",        page_register
+    ROUTE M_GET,    "/folder/:",                   page_public_folder
     ROUTE M_GET,    "/assets/app.css",             st_css
     ROUTE M_GET,    "/assets/app.js",              st_js
     ROUTE M_GET,    "/assets/theme.css",           st_theme_css

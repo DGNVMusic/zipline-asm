@@ -30,6 +30,7 @@ from harness import IMAGE, SECRET, Postgres, docker, free_port  # noqa: E402
 
 sys.path.insert(0, HERE)
 from features import features  # noqa: E402
+from ctl import ctl  # noqa: E402
 from ratelimit import ratelimits  # noqa: E402
 
 BINARY = os.path.abspath(sys.argv[1])
@@ -88,6 +89,8 @@ class Side:
                 raise RuntimeError(f"{name} did not start:\n{self.output()}")
             time.sleep(0.2)
         self.vars = {}
+        self.env, self.cwd = env, cwd
+        self.ctl = [command[0], "ctl"] if len(command) == 1 else command[:-1] + ["./src/ctl"]
 
     def output(self):
         with open(self.log, errors="replace") as f:
@@ -519,6 +522,13 @@ def main():
         esbuild = max(glob.glob(os.path.join(UPSTREAM, "node_modules/.pnpm/esbuild@*/node_modules/esbuild/bin/esbuild")))
         subprocess.run([esbuild, "src/offload/partial.ts", "--bundle", "--platform=node", "--format=esm", "--packages=external",
                         "--outfile=build/offload/partial.js", "--log-level=warning"], cwd=copy, check=True)
+        # upstream's export-config cannot run as it stands: the empty configuration it
+        # validates has no "fileRequests". Added in the copy, to compare the output.
+        read = os.path.join(copy, "src/lib/config/read/index.ts")
+        with open(read) as f:
+            source = f.read()
+        with open(read, "w") as f:
+            f.write(source.replace("  datasource: {\n", "  fileRequests: { route: undefined },\n  datasource: {\n", 1))
         Postgres.start()
         sides = []
         try:
@@ -528,6 +538,7 @@ def main():
             d = Differential(*sides)
             try:
                 scenario(d)
+                ctl(d)
                 if os.environ.get("SHOW_LOG"):
                     errors = [line for line in sides[0].output().splitlines() if "ERROR" in line.upper()]
                     print("\n".join(errors[:30]))

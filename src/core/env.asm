@@ -28,6 +28,11 @@ FUNC env_init
     mov qword [values_used], 0
     ret
 
+; env_all() -> the NULL-terminated array of "NAME=value" the process started with
+FUNC env_all
+    mov rax, [env_table]
+    ret
+
 ; env_get(name, len) -> rax = value | 0 when unset, rdx = length
 FUNC env_get
     mov r8, [env_table]

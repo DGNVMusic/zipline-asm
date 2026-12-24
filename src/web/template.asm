@@ -50,6 +50,22 @@ templates:
     TEMPLATE "settings"
     TEMPLATE "message"
     TEMPLATE "request"
+    TEMPLATE "folders"
+    TEMPLATE "folder"
+    TEMPLATE "tags"
+    TEMPLATE "requests"
+    TEMPLATE "request_edit"
+    TEMPLATE "metrics"
+    TEMPLATE "users"
+    TEMPLATE "user"
+    TEMPLATE "invites"
+    TEMPLATE "server_settings"
+    TEMPLATE "server_actions"
+    TEMPLATE "public_folder"
+    TEMPLATE "register"
+    TEMPLATE "view_settings"
+    TEMPLATE "exports"
+    TEMPLATE "organise"
 templates_end:
 
 section .rodata

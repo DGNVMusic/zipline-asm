@@ -1,0 +1,16 @@
+{{>head}}
+{{#file}}<h1>{{name}}</h1>
+<p class="row"><a class="button" href="/dashboard/files/{{id}}">← {{name}}</a></p>
+<form class="card" method="post">
+<h2>{{%layout:nav.folders}}</h2>
+<select name="folderId" aria-label="{{%layout:nav.folders}}">{{#folderOptions}}<option value="{{id}}"{{#selected}} selected{{/selected}}>{{name}}</option>{{/folderOptions}}</select>
+<input type="hidden" name="current" value="{{folderId}}">
+<p class="row"><button class="primary" name="action" value="move">{{%files:table.selection.addToFolder}}</button>
+{{#folderId}}<button name="action" value="unfile">{{%common:actions.remove}}</button>{{/folderId}}</p>
+</form>
+<form class="card" method="post">
+<h2>{{%files:tags.title}}</h2>
+<p class="row">{{#tagOptions}}<label class="check"><input type="checkbox" name="tag" value="{{id}}"{{#checked}} checked{{/checked}}>{{name}}</label>{{/tagOptions}}</p>
+<button class="primary" name="action" value="tags">{{%common:actions.save}}</button>
+</form>{{/file}}
+{{>foot}}

@@ -1,6 +1,6 @@
 {{>head}}
 <h1>{{%upload:file.title}}</h1>
-<form class="card" method="post" action="/dashboard/upload/file" enctype="multipart/form-data">
+<form class="card" method="post" action="/dashboard/upload/file" enctype="multipart/form-data" data-upload>
 <div class="drop">{{%upload:file.dropzone.title}}
 <input type="file" name="file" multiple required aria-label="{{%upload:file.title}}">
 <p class="muted">{{%upload:file.dropzone.limit}}</p></div>
@@ -15,5 +15,7 @@
 <label class="check"><input type="checkbox" name="x-zipline-extensionless" value="true">{{%upload:options.extensionless.label}}</label>
 </div>
 <button class="primary">{{%common:actions.upload}}</button>
+<p class="muted" data-progress aria-live="polite"></p>
 </form>
+<section class="card" data-uploaded hidden></section>
 {{>foot}}

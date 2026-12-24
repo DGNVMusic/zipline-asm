@@ -1,0 +1,20 @@
+{{>head}}
+<h1>{{%settings:exports.title}}</h1>
+<p class="row"><a class="button" href="/dashboard/settings">← {{%settings:title}}</a></p>
+<section class="card">
+<form method="post" data-confirm="{{%settings:exports.modals.new.message}}"><button class="primary" name="action" value="create">{{%settings:exports.new}}</button></form>
+{{?exports}}<table>
+<tr><th>{{%settings:exports.table.started}}</th><th>{{%settings:exports.table.files}}</th><th>{{%settings:exports.table.size}}</th><th></th></tr>
+{{#exports}}<tr><td>{{createdAt|date}}</td><td>{{files}}</td><td>{{size|bytes}}</td>
+<td><form class="row" method="post"><input type="hidden" name="id" value="{{id}}">{{#completed}}<a class="button" href="/api/user/export?id={{id|url}}">{{%common:actions.download}}</a>{{/completed}}<button class="danger" name="action" value="delete">{{%common:actions.delete}}</button></form></td></tr>{{/exports}}
+</table>{{/exports}}
+{{^exports}}<p class="muted">{{%settings:exports.empty}}</p>{{/exports}}
+</section>
+<section class="card">
+<h2>{{%files:pending.title}}</h2>
+{{?pending}}<table>{{#pending}}<tr>{{#metadata}}{{#file}}<td>{{filename}}</td>{{/file}}{{/metadata}}<td>{{status}}</td><td>{{chunksComplete}}/{{chunksTotal}}</td>
+<td><form method="post"><input type="hidden" name="id" value="{{id}}"><button name="action" value="forget">{{%files:pending.clearEntry}}</button></form></td></tr>{{/pending}}</table>
+<form method="post"><button name="action" value="clear">{{%files:pending.clearCompleted}}</button></form>{{/pending}}
+{{^pending}}<p class="muted">{{%files:pending.empty}}</p>{{/pending}}
+</section>
+{{>foot}}

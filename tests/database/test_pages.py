@@ -7,6 +7,7 @@ posts, themes, languages and the PWA files. Standard library only; needs Docker.
 import base64
 import hmac
 import html
+import html.parser
 import io
 import json
 import os
@@ -453,6 +454,319 @@ class Pwa(PageCase):
         for name in os.listdir(os.path.join(ASSETS, "public")):
             with open(os.path.join(ASSETS, "public", name), "rb") as f:
                 self.assertEqual(self.app.get("/" + name, cookie="").body, f.read(), name)
+
+
+class Forms_(html.parser.HTMLParser):
+    """The forms of a page as a browser would send them: self.forms[i] = {action: fields}."""
+
+    def __init__(self, text):
+        super().__init__()
+        self.forms, self.fields, self.actions, self.select, self.area = [], None, None, None, None
+        self.feed(text)
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "form":
+            self.fields, self.actions = [], []
+        elif self.fields is None:
+            return
+        elif tag == "button" and a.get("name") == "action":
+            self.actions.append(a["value"])
+        elif tag == "input" and a.get("name"):
+            if a.get("type") not in ("checkbox", "radio", "file") or "checked" in a:
+                self.fields.append((a["name"], a.get("value") or ("on" if a.get("type") == "checkbox" else "")))
+        elif tag == "select":
+            self.select = [a["name"], None, None]
+        elif tag == "option" and self.select:
+            value = a.get("value")
+            if self.select[1] is None:
+                self.select[1] = value
+            if "selected" in a:
+                self.select[2] = value
+        elif tag == "textarea":
+            self.area = [a["name"], ""]
+
+    def handle_data(self, data):
+        if self.area:
+            self.area[1] += data
+
+    def handle_endtag(self, tag):
+        if tag == "form" and self.fields is not None:
+            self.forms.append((self.actions, self.fields))
+            self.fields = None
+        elif tag == "select" and self.select:
+            name, first, chosen = self.select
+            self.fields.append((name, chosen if chosen is not None else first or ""))
+            self.select = None
+        elif tag == "textarea" and self.area:
+            self.fields.append(tuple(self.area))
+            self.area = None
+
+
+class Dashboard(PageCase):
+    env = {"FEATURES_METRICS_ENABLED": "true", "INVITES_ENABLED": "true"}
+
+    # these change whatever they touch, so each gets a server of its own
+    @classmethod
+    def setUpClass(cls):
+        pass
+
+    @classmethod
+    def tearDownClass(cls):
+        pass
+
+    def setUp(self):
+        self.app = App(**self.env)
+        self.cookie = self.app.setup()
+
+    def tearDown(self):
+        try:
+            super().tearDown()
+        finally:
+            text = self.app.close()
+            self.assertNotIn("worker exited", text)
+            self.assertEqual([line for line in text.splitlines() if " ERROR " in line], [])
+
+    def press(self, path, action, holding=None, status=303, cookie=None, **changes):
+        """Submit the form of `path` that has the button `action` (and the value `holding`)."""
+        page = self.text(path, cookie=cookie)
+        for actions, fields in Forms_(page).forms:
+            if action in actions and (holding is None or holding in [v for _, v in fields]):
+                break
+        else:
+            self.fail(f"no {action} form on {path}")
+        sent = [(k, v) for k, v in fields if k not in changes]
+        for name, value in changes.items():
+            values = value if isinstance(value, list) else [] if value is None else [value]
+            sent += [(name, v) for v in values]
+        sent.append(("action", action))
+        r = self.submit(path, sent, cookie=cookie)
+        self.assertEqual(r.status, status, r.body.decode()[-3000:])
+        return r
+
+    def upload(self, name, data=b"text"):
+        r = self.send_files("/api/upload", [], [(name, "text/plain", data)],
+                            {"authorization": self.app.token, "x-zipline-format": "name"})
+        self.assertEqual(r.status, 200, r)
+        return self.file_id(name)
+
+    def one(self, statement):
+        return self.app.sql(statement)
+
+    def test_folders(self):
+        page = "/dashboard/folders"
+        self.redirects(self.press(page, "create", name="Top <x>", isPublic="on"), page + "?ok=1")
+        top = self.one("""SELECT id FROM "Folder" WHERE name = 'Top <x>' AND public""")
+        self.press(page, "create", name="inner", parentId=top)
+        inner = self.one("SELECT id FROM \"Folder\" WHERE name = 'inner'")
+        self.assertIn("Top &lt;x&gt;", self.text(page))
+        mine = f"{page}/{top}"
+        file = self.upload("in-folder.txt")
+        self.redirects(self.press(mine, "add", file=file), mine + "?ok=1")
+        self.assertIn("in-folder.txt", self.text(mine))
+        self.assertIn("inner", self.text(mine))
+        public = self.text("/folder/" + top, cookie="")
+        self.assertIn("in-folder.txt", public)
+        self.assertNotIn(USERNAME + "</", public)
+        self.press(mine, "remove", holding=file)
+        self.assertEqual(self.one(f'SELECT count(*) FROM "File" WHERE "folderId" = \'{top}\''), "0")
+        self.press(mine, "save", name="renamed", isPublic=None)
+        self.assertEqual(self.one(f'SELECT name, public FROM "Folder" WHERE id = \'{top}\''), "renamed|f")
+        self.assertEqual(self.app.get("/folder/" + top, cookie="").status, 404)
+        self.press(f"{page}/{inner}", "save", parentId="")
+        self.assertEqual(self.one(f'SELECT "parentId" FROM "Folder" WHERE id = \'{inner}\''), "")
+        self.press(page, "delete", holding=inner)
+        self.redirects(self.press(mine, "delete"), page + "?ok=1")
+        self.assertEqual(self.one('SELECT count(*) FROM "Folder"'), "0")
+        self.page(mine, status=404)
+        self.assertEqual(self.app.get("/folder/nothing", cookie="").status, 404)
+
+    def test_tags_and_organising(self):
+        page = "/dashboard/tags"
+        self.press(page, "create", name="red", color="#ff0000")
+        tag = self.one('SELECT id FROM "Tag"')
+        self.press(page, "save", name="blue", color="#0000ff")
+        self.assertEqual(self.one('SELECT name, color FROM "Tag"'), "blue|#0000ff")
+
+        file = self.upload("tagged.txt")
+        self.press("/dashboard/folders", "create", name="box")
+        folder = self.one('SELECT id FROM "Folder"')
+        organise = f"/dashboard/files/{file}/organise"
+        self.press(organise, "tags", tag=[tag])
+        self.assertEqual(self.one('SELECT count(*) FROM "_FileToTag"'), "1")
+        self.assertIn("checked", self.text(organise))
+        self.press(organise, "move", folderId=folder)
+        self.assertEqual(self.one(f'SELECT "folderId" FROM "File" WHERE id = \'{file}\''), folder)
+        self.press(organise, "unfile")
+        self.assertEqual(self.one(f'SELECT "folderId" FROM "File" WHERE id = \'{file}\''), "")
+        self.press(organise, "tags", tag=[])
+        self.assertEqual(self.one('SELECT count(*) FROM "_FileToTag"'), "0")
+        self.press(page, "delete")
+        self.assertEqual(self.one('SELECT count(*) FROM "Tag"'), "0")
+
+    def test_file_requests(self):
+        page = "/dashboard/requests"
+        self.press(page, "create", name="Send", vanity="send", maxFiles="3", maxBytes="2", closeAtBytes="1",
+                   expiresAt="2999-01-02T03:04", allowedTypes="text/plain, image/png", password="pw")
+        row = """SELECT name, "maxFiles", "maxBytes", "closeAtBytes", password IS NOT NULL, enabled,
+                        "showReceivedFiles", "allowUploadOptions", array_to_string("allowedTypes", ' ')
+                 FROM "FileRequest" """
+        self.assertEqual(self.one(row), "Send|3|2097152|1048576|t|t|f|t|text/plain image/png")
+        key = self.one('SELECT id FROM "FileRequest"')
+        self.assertIn("/request/send", self.text(page))
+        self.press(page, "pause")
+        self.assertEqual(self.one('SELECT enabled FROM "FileRequest"'), "f")
+        self.press(page, "resume")
+        edit = f"{page}/{key}"
+        self.press(edit, "save")  # as it is
+        self.assertEqual(self.one(row), "Send|3|2097152|1048576|t|t|f|t|text/plain image/png")
+        self.press(edit, "save", name="Kept", maxFiles="", removePassword="on", showReceivedFiles="on")
+        self.assertEqual(self.one(row), "Kept||2097152|1048576|f|t|t|t|text/plain image/png")
+        r = self.press(edit, "save", status=400, maxFiles="many")
+        self.assertIn(b"error", r.body)
+        self.press(page, "delete")
+        self.assertEqual(self.one('SELECT count(*) FROM "FileRequest"'), "0")
+
+    def test_metrics(self):
+        page = "/dashboard/metrics"
+        self.assertEqual(self.page(page).status, 200)
+        self.app.sql('DELETE FROM "Metric"')
+        for days, files in ((2, 1), (1, 7)):
+            data = json.dumps({"files": files, "urls": 0, "users": 1, "storage": 2048, "fileViews": 3,
+                               "urlViews": 0, "types": [{"type": "text/plain", "sum": files}]})
+            self.app.sql(f"""INSERT INTO "Metric" (id, "createdAt", "updatedAt", data)
+                             VALUES ('m{days}', now() - interval '{days} days', now(), '{data}')""")
+        text = self.text(page)
+        self.assertEqual(text.count("<polyline"), 6, text)
+        self.assertIn("text/plain", text)
+        self.assertEqual(self.page(page + "?all=true").status, 200)
+
+    def test_users(self):
+        page = "/dashboard/admin/users"
+        self.press(page, "create", username="bob", password="hunter2", role="USER")
+        bob = self.one("SELECT id FROM \"User\" WHERE username = 'bob'")
+        mine = f"{page}/{bob}"
+        self.assertIn(mine, self.text(page))
+        self.press(mine, "save", username="robert", role="ADMIN")
+        self.assertEqual(self.one(f'SELECT username, role FROM "User" WHERE id = \'{bob}\''), "robert|ADMIN")
+        self.press(mine, "quota", filesType="BY_BYTES", maxBytes="2mb", maxUrls="4")
+        quota = 'SELECT "filesQuota", "maxBytes", "maxFiles", "maxUrls" FROM "UserQuota"'
+        self.assertEqual(self.one(quota), "BY_BYTES|2mb||4")
+        self.press(mine, "quota")  # as it is
+        self.assertEqual(self.one(quota), "BY_BYTES|2mb||4")
+        self.press(mine, "quota", filesType="BY_FILES", maxFiles="9")
+        self.assertEqual(self.one(quota), "BY_FILES||9|4")
+
+        login = self.submit("/auth/login", {"username": "robert", "password": "hunter2"}, cookie="")
+        admin = login.headers["set-cookie"].split(";")[0]
+        self.redirects(self.app.get("/dashboard/admin/settings", cookie=admin), "/dashboard")
+        self.page("/dashboard/admin/actions", cookie=admin)
+
+        self.redirects(self.press(mine, "delete"), page + "?ok=1")
+        self.assertEqual(self.one('SELECT count(*) FROM "User"'), "1")
+
+    def test_plain_users_are_kept_out_of_administration(self):
+        self.press("/dashboard/admin/users", "create", username="eve", password="hunter2", role="USER")
+        login = self.submit("/auth/login", {"username": "eve", "password": "hunter2"}, cookie="")
+        eve = login.headers["set-cookie"].split(";")[0]
+        for page in ("users", "invites", "settings", "actions"):
+            self.redirects(self.app.get("/dashboard/admin/" + page, cookie=eve), "/dashboard")
+            self.redirects(self.submit("/dashboard/admin/" + page, {"action": "temp"}, cookie=eve), "/dashboard")
+        self.assertNotIn("/dashboard/admin/users", self.text("/dashboard", cookie=eve))
+
+    def test_invites_and_registering(self):
+        page = "/dashboard/admin/invites"
+        self.assertIn("Registration is closed", self.text("/auth/register", cookie=""))
+        self.press(page, "create", expiresAt="7d", maxUses="1")
+        code = self.one('SELECT code FROM "Invite"')
+        self.assertIn(code, self.text(page))
+        register = "/auth/register?code=" + code
+        self.assertIn(USERNAME + " invited you", self.text(register, cookie=""))
+        r = self.press(register, "register", cookie="", username="guest", password="hunter2")
+        self.redirects(r, "/dashboard")
+        session = r.headers["set-cookie"].split(";")[0]
+        self.assertIn("guest", self.text("/dashboard", cookie=session))
+        self.assertIn("Registration is closed", self.text(register, status=404, cookie=""))
+        self.press(page, "delete")
+        self.assertEqual(self.one('SELECT count(*) FROM "Invite"'), "0")
+
+    def test_server_settings(self):
+        page = "/dashboard/admin/settings"
+        everything = """SELECT to_jsonb(z) - 'updatedAt' FROM "Zipline" z"""
+        before = json.loads(self.one(everything))
+        self.press(page, "save")  # as it is
+        self.assertEqual(json.loads(self.one(everything)), before)
+        self.press(page, "save", **{"s.websiteTitle": "Mine", "s.filesDisabledExtensions": "exe, sh",
+                                    "s.featuresRegistration": "false" if before.get("featuresUserRegistration")
+                                    else "true"})
+        after = json.loads(self.one(everything))
+        self.assertEqual((after["websiteTitle"], after["filesDisabledExtensions"]), ("Mine", ["exe", "sh"]))
+        r = self.press(page, "save", status=400, **{"s.filesLength": "0"})
+        self.assertIn(b"error", r.body)
+
+    def test_server_actions(self):
+        page = "/dashboard/admin/actions"
+        self.upload("empty.txt", b"x")
+        self.app.sql('UPDATE "File" SET size = 0')
+        self.assertIn("1 files of zero bytes", self.text(page))
+        for action in ("temp", "requery", "zeros"):
+            r = self.press(page, action, status=200)
+            self.assertIn(b"<h2>Result</h2>", r.body, action)
+
+    def test_view_settings(self):
+        page = "/dashboard/settings/view"
+        self.press(page, "view", enabled="on", showTags="on", align="center", content="a\r\nb",
+                   embedTitle='"quoted"')
+        view = json.loads(self.one('SELECT view FROM "User"'))
+        self.assertEqual((view["enabled"], view["showTags"], view["embed"], view["align"], view["embedTitle"]),
+                         (True, True, False, "center", '"quoted"'))
+        self.assertIn('value="&quot;quoted&quot;"', self.text(page))
+        picture = "data:image/png;base64,iVBORw0KGgo="
+        self.press(page, "avatar", avatar=picture)
+        self.assertEqual(self.one('SELECT avatar FROM "User"'), picture)
+        self.assertIn(picture, self.text(page))
+        self.press(page, "noavatar")
+        self.assertEqual(self.one('SELECT avatar FROM "User"'), "")
+        self.press(page, "links", link=["files", "urls"])
+        self.assertEqual(json.loads(self.one('SELECT to_jsonb("quickLinks") FROM "User"')), ["files", "urls"])
+
+    def test_exports(self):
+        page = "/dashboard/settings/exports"
+        self.upload("exported.txt")
+        self.press(page, "create")
+        deadline = time.monotonic() + 30
+        while self.one('SELECT completed FROM "Export"') != "t":
+            self.assertLess(time.monotonic(), deadline, "export did not finish")
+            time.sleep(0.05)
+        link = "/api/user/export?id=" + self.one('SELECT id FROM "Export"')
+        self.assertIn(link, self.text(page))
+        self.assertEqual(self.app.get(link, cookie=self.cookie).status, 200)
+        self.press(page, "delete")
+        self.assertEqual(self.one('SELECT count(*) FROM "Export"'), "0")
+
+        user = self.one('SELECT id FROM "User"')
+        self.app.sql(f"""INSERT INTO "IncompleteFile" (id, "createdAt", "updatedAt", status, "chunksTotal",
+                             "chunksComplete", metadata, "userId") VALUES
+                         ('one', now(), now(), 'COMPLETE', 2, 2, '{{"file": {{"filename": "big.bin"}}}}', '{user}'),
+                         ('two', now(), now(), 'PENDING', 4, 1, '{{"file": {{"filename": "bigger.bin"}}}}', '{user}')""")
+        self.assertIn("bigger.bin", self.text(page))
+        self.press(page, "clear")
+        self.assertEqual(self.one('SELECT id FROM "IncompleteFile"'), "two")
+        self.press(page, "forget")
+        self.assertEqual(self.one('SELECT count(*) FROM "IncompleteFile"'), "0")
+
+    def test_every_page_renders_in_another_language(self):
+        for path in ("/dashboard/folders", "/dashboard/tags", "/dashboard/requests", "/dashboard/metrics",
+                     "/dashboard/settings/view", "/dashboard/settings/exports", "/dashboard/admin/users",
+                     "/dashboard/admin/invites", "/dashboard/admin/settings", "/dashboard/admin/actions"):
+            for language in ("en", "ja"):
+                text = self.text(path, cookie=f"{self.cookie}; zipline_lang={language}")
+                self.assertNotIn("{{", text, path)
+
+    def test_cross_site_posts_are_refused(self):
+        for path in ("/dashboard/folders", "/dashboard/admin/users", "/auth/register"):
+            r = self.submit(path, {"action": "create", "name": "x"}, headers={"sec-fetch-site": "cross-site"})
+            self.assertEqual(r.status, 403, (path, r))
 
 
 class Setup(unittest.TestCase):

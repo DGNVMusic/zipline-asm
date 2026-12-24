@@ -2,11 +2,11 @@
 
 %include "macros.inc"
 
-extern partial_init
+extern partial_init, ctl_main, mem_eq, write_all
 extern env_init, env_setting, log_init, config_load, server_run
 extern db_settings, db_migrate, cfg_db, runtime_load, naming_init, files_init
 extern shared_init, on_reload
-extern st_datasource_dir, st_temp_dir, i18n_init, theme_init, tasks_register, ratelimit_init
+extern st_assume_mimetypes, st_datasource_dir, st_temp_dir, i18n_init, theme_init, tasks_register, ratelimit_init
 extern log_begin, log_msg, log_kv, log_end
 
 section .rodata
@@ -17,9 +17,18 @@ LSTR msg_memory, "could not allocate memory"
 LSTR k_path, "path"
 LSTR n_no_database, "ZIPLINE_NO_DATABASE"    ; for the tests of the HTTP layer
 LSTR v_one, "1"
+LSTR n_openapi, "ZIPLINE_OUTPUT_OPENAPI"
+LSTR v_true, "true"
+LSTR msg_openapi, "OpenAPI schema written to openapi.json"
+LSTR msg_openapi_failed, "could not write openapi.json"
+openapi_path: db "openapi.json", 0
+; upstream's document for the routes this server has (scripts/openapi.py)
+openapi: incbin "assets/openapi.json"
+openapi_len equ $ - openapi
 
 section .bss
 path: resb 4097
+stack: resq 1                   ; argc, then argv
 
 section .text
 
@@ -111,6 +120,46 @@ after_reload:
     add rsp, 8
     ret
 
+; write_openapi() -> 0 | -errno: ./openapi.json
+write_openapi:
+    push rbx
+    mov edi, AT_FDCWD
+    lea rsi, [openapi_path]
+    mov edx, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC
+    mov r10d, 0o644
+    SYSCALL SYS_openat
+    test rax, rax
+    js .out
+    mov rbx, rax
+    mov rdi, rax
+    lea rsi, [openapi]
+    mov edx, openapi_len
+    call write_all
+    push rax
+    mov rdi, rbx
+    SYSCALL SYS_close
+    pop rax
+.out:
+    pop rbx
+    ret
+
+; asked_for_ctl() -> ZF clear when the first argument is "ctl"
+asked_for_ctl:
+    sub rsp, 8
+    mov rax, [stack]
+    cmp qword [rax], 2
+    jb .no
+    mov rdi, [rax + 16]
+    cmp dword [rdi], 'ctl'          ; with its NUL
+    jne .no
+    or eax, 1
+    jmp .out
+.no:
+    xor eax, eax
+.out:
+    lea rsp, [rsp + 8]              ; "add" would replace the flags
+    ret
+
 ; ensure_dir(setting) -> 0 | -errno (logged)
 ensure_dir:
     push rbx
@@ -141,11 +190,25 @@ ensure_dir:
 global _start:function
 _start:
     xor ebp, ebp
+    mov [stack], rsp
     mov rax, [rsp]                  ; argc
     lea rdi, [rsp + rax * 8 + 16]   ; envp
     and rsp, -16
     call env_init
     call log_init
+    lea rdi, [n_openapi]
+    mov esi, n_openapi_len
+    call env_setting
+    test rax, rax
+    jz .serve
+    mov rdi, rax
+    mov rsi, rdx
+    lea rdx, [v_true]
+    mov ecx, v_true_len
+    call mem_eq
+    test eax, eax
+    jnz .openapi
+.serve:
     call config_load
     test rax, rax
     js .failed
@@ -153,6 +216,8 @@ _start:
     test rax, rax
     js .failed
     jz .no_database
+    call asked_for_ctl
+    jnz .ctl                        ; it leaves the schema as it is
     lea rdi, [cfg_db]
     call db_migrate                 ; before listening, as upstream
     test rax, rax
@@ -206,6 +271,40 @@ _start:
     mov edi, eax
 .exit:
     SYSCALL SYS_exit_group
+.openapi:
+    call write_openapi
+    test rax, rax
+    jnz .openapi_failed
+    xor edi, edi
+    lea rsi, [log_name]
+    mov edx, log_name_len
+    call log_begin
+    lea rdi, [msg_openapi]
+    mov esi, msg_openapi_len
+    call log_msg
+    call log_end
+    xor edi, edi
+    jmp .exit
+.openapi_failed:
+    lea rdi, [msg_openapi_failed]
+    mov esi, msg_openapi_failed_len
+    call fail
+    jmp .failed
+.ctl:
+    call runtime_load
+    test rax, rax
+    js .failed
+    mov qword [st_assume_mimetypes], 1     ; import-dir needs the type tables
+    call naming_init
+    call files_init
+    test rax, rax
+    js .no_memory
+    mov rax, [stack]
+    mov rdi, [rax]
+    lea rsi, [rax + 8]
+    call ctl_main
+    mov edi, eax
+    jmp .exit
 .missing:
     lea rdi, [msg_no_database]
     mov esi, msg_no_database_len

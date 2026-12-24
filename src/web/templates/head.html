@@ -15,10 +15,18 @@
 <a class="brand" href="/dashboard">{{site}}</a>
 <a class="item{{#nav_home}} on{{/nav_home}}" href="/dashboard">{{%layout:nav.home}}</a>
 <a class="item{{#nav_files}} on{{/nav_files}}" href="/dashboard/files">{{%layout:nav.files}}</a>
+<a class="item{{#nav_folders}} on{{/nav_folders}}" href="/dashboard/folders">{{%layout:nav.folders}}</a>
+<a class="item{{#nav_tags}} on{{/nav_tags}}" href="/dashboard/tags">{{%files:tags.title}}</a>
 <a class="item{{#nav_upload}} on{{/nav_upload}}" href="/dashboard/upload/file">{{%layout:nav.upload}}: {{%layout:nav.uploadFile}}</a>
 <a class="item{{#nav_text}} on{{/nav_text}}" href="/dashboard/upload/text">{{%layout:nav.upload}}: {{%layout:nav.uploadText}}</a>
 <a class="item{{#nav_urls}} on{{/nav_urls}}" href="/dashboard/urls">{{%layout:nav.urls}}</a>
-<a class="item{{#nav_settings}} on{{/nav_settings}}" href="/dashboard/settings">{{%layout:userMenu.settings}}</a>
+{{#f_requests}}<a class="item{{#nav_requests}} on{{/nav_requests}}" href="/dashboard/requests">{{%layout:nav.requests}}</a>
+{{/f_requests}}{{#f_metrics}}<a class="item{{#nav_metrics}} on{{/nav_metrics}}" href="/dashboard/metrics">{{%layout:nav.metrics}}</a>
+{{/f_metrics}}{{#is_admin}}<a class="item{{#nav_users}} on{{/nav_users}}" href="/dashboard/admin/users">{{%layout:nav.users}}</a>
+{{#f_invites}}<a class="item{{#nav_invites}} on{{/nav_invites}}" href="/dashboard/admin/invites">{{%layout:nav.invites}}</a>
+{{/f_invites}}<a class="item{{#nav_actions}} on{{/nav_actions}}" href="/dashboard/admin/actions">{{%layout:nav.serverActions}}</a>
+<a class="item{{#nav_server}} on{{/nav_server}}" href="/dashboard/admin/settings">{{%layout:userMenu.serverSettings}}</a>
+{{/is_admin}}<a class="item{{#nav_settings}} on{{/nav_settings}}" href="/dashboard/settings">{{%layout:userMenu.settings}}</a>
 <span class="who">{{username}}</span>
 <form method="post" action="/auth/logout"><button>{{%layout:userMenu.logout}}</button></form>
 </nav></header>{{/signed_in}}

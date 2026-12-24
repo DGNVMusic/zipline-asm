@@ -24,7 +24,9 @@ extern api_files_list, api_file_get, api_file_patch, api_file_delete
 extern api_files_bulk_patch, api_files_bulk_delete, api_recent, api_stats
 extern api_urls_list, api_urls_create, api_url_get, api_url_patch, api_url_delete
 extern api_upload, upload_form, files_for_page, set_domain, put_domain
+extern st_user_registration
 extern st_website_title, st_files_route, st_urls_route, st_pwa_enabled
+extern st_features_metrics_enabled, st_features_metrics_admin_only, st_invites_enabled
 extern st_return_https, st_max_file_size, st_features_file_requests, st_file_requests_route
 extern storable, unlock_request, request_cookie, api_request_public, access_ok, not_found
 extern type_file_request, type_file_request_len, api_internal
@@ -187,10 +189,20 @@ LSTR m_slow_down, "Too many attempts. Wait a moment and try again."
 SQL sql_page_request, `SELECT "id" FROM "FileRequest" WHERE "id" = $1 OR "vanity" = $1 LIMIT 1`
 SQL sql_home, `SELECT json_build_object('files', (SELECT count(*) FROM "File" WHERE "userId" = $1), `, \
     `'types', COALESCE((SELECT json_agg(json_build_object('type', "type", 'count', c) ORDER BY c DESC, "type") `, \
-    `FROM (SELECT "type", count(*) AS c FROM "File" WHERE "userId" = $1 GROUP BY "type") t), '[]'::json))::text`
+    `FROM (SELECT "type", count(*) AS c FROM "File" WHERE "userId" = $1 GROUP BY "type") t), '[]'::json), `, \
+    `'activity', (SELECT json_agg(json_build_object('x', 20 * i, 'day', to_char(day, 'YYYY-MM-DD'), 'uploads', n, `, \
+    `'h', round(n * 100.0 / GREATEST(max_n, 1)), 'y', 100 - round(n * 100.0 / GREATEST(max_n, 1))) ORDER BY i) `, \
+    `FROM (SELECT i, day, n, max(n) OVER () AS max_n FROM (SELECT i, (now() AT TIME ZONE 'UTC')::date - (29 - i) AS day, `, \
+    `(SELECT count(*) FROM "File" f WHERE f."userId" = $1 AND (f."createdAt" AT TIME ZONE 'UTC')::date = `, \
+    `(now() AT TIME ZONE 'UTC')::date - (29 - i)) AS n FROM generate_series(0, 29) i) a) b), `, \
+    `'quota', (SELECT json_build_object('maxBytes', q."maxBytes", 'maxFiles', q."maxFiles", 'maxUrls', q."maxUrls", `, \
+    `'usedBytes', (SELECT COALESCE(sum("size"), 0) FROM "File" WHERE "userId" = $1), `, \
+    `'usedFiles', (SELECT count(*) FROM "File" WHERE "userId" = $1), `, \
+    `'usedUrls', (SELECT count(*) FROM "Url" WHERE "userId" = $1)) FROM "UserQuota" q WHERE q."userId" = $1))::text`
 SQL sql_protected, `SELECT 1 FROM "File" WHERE ("id" = $1 OR "name" = $1) AND "password" IS NOT NULL`
 
 section .bss align=8
+global page, signed, form, message, api_body
 page:        resq 1             ; SB*: the data of the page being built
 signed:      resq 1             ; 1: show the navigation
 form:        resq 2             ; the urlencoded body
@@ -206,7 +218,7 @@ section .text
 
 ; --------------------------------------------------------------- the request ---
 
-page_start:
+FUNC page_start
     mov qword [signed], 0
     mov qword [form], 0
     mov qword [form + 8], 0
@@ -223,7 +235,7 @@ reset_response:
     ret
 
 ; redirect(location, len): after a form, or to the sign-in page
-redirect:
+FUNC redirect
     mov rdx, rsi
     mov rsi, rdi
     mov edi, 303
@@ -242,7 +254,7 @@ signed_in:
     ret
 
 ; page_user() -> 1 | 0 with a redirect to the sign-in page
-page_user:
+FUNC page_user
     sub rsp, 8
     call signed_in
     test eax, eax
@@ -343,7 +355,7 @@ same_origin:
     ret
 
 ; form_post() -> 1 with `form` holding the body | 0 with the error replied
-form_post:
+FUNC form_post
     sub rsp, 8
     call same_origin
     test eax, eax
@@ -369,7 +381,7 @@ form_post:
     ret
 
 ; field(name, len) -> rax = the form's value | 0, rdx = length
-field:
+FUNC field
     mov rdx, rdi
     mov rcx, rsi
     mov rdi, [form]
@@ -513,7 +525,7 @@ body_count:
 
 ; call_api(handler, p1, p2) -> rax = its status. The reply is moved aside: its
 ; body to `api_body`, an error's text to `message`. Cookies it set stay.
-call_api:
+FUNC call_api
     push rbx
     push r12
     push r13
@@ -745,7 +757,7 @@ data_number:
 %endmacro
 
 ; members(json, len): the members of an object, spliced into the page
-splice:
+FUNC splice
     cmp rsi, 2
     jbe .out                        ; "{}"
     push rbx
@@ -765,7 +777,7 @@ splice:
 
 ; data_begin(extra): the page's data, with room for `extra` bytes beyond the
 ; common part
-data_begin:
+FUNC data_begin
     push rbx
     push r12
     push r13
@@ -798,6 +810,26 @@ data_begin:
     je .message
     TRUE "signed_in"
     TEXT "username", [user + USER.name], [user + USER.name_len]
+    ; what the navigation offers
+    cmp qword [st_features_file_requests], 0
+    je .no_requests
+    TRUE "f_requests"
+.no_requests:
+    cmp qword [st_features_metrics_enabled], 0
+    je .no_metrics
+    cmp qword [user + USER.role], ROLE_ADMIN
+    jae .metrics
+    cmp qword [st_features_metrics_admin_only], 0
+    jne .no_metrics
+.metrics:
+    TRUE "f_metrics"
+.no_metrics:
+    cmp qword [user + USER.role], ROLE_ADMIN
+    jb .message
+    TRUE "is_admin"
+    cmp qword [st_invites_enabled], 0
+    je .message
+    TRUE "f_invites"
 .message:
     cmp qword [message], 0
     je .saved
@@ -1051,7 +1083,7 @@ page_headers:
     ret
 
 ; page_send(template, len, status): render the data built so far
-page_send:
+FUNC page_send
     push rbx
     push r12
     push r13
@@ -1178,6 +1210,10 @@ login_page:
     xor edi, edi
     call data_begin
     TEXT "typed", r12, r13
+    cmp qword [st_user_registration], 0
+    je .totp
+    TRUE "registration"
+.totp:
     test rbx, rbx
     jz .send
     TRUE "totp"

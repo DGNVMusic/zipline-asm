@@ -29,6 +29,7 @@ build/src/web/i18n.o: $(wildcard assets/locales/*/*.json)
 build/src/web/theme.o: $(wildcard assets/themes/*.json)
 build/src/web/template.o: $(wildcard src/web/templates/*.html)
 build/src/web/static.o: $(wildcard src/web/static/* assets/public/*)
+build/src/start.o: assets/openapi.json
 build/src/db/migrations.o: $(wildcard assets/drizzle/*/migration.sql assets/sql/*.sql)
 
 build/%.o: %.asm $(INCLUDES)

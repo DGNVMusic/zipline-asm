@@ -1,0 +1,19 @@
+{{>head}}
+<h1>{{%files:tags.title}}</h1>
+<form class="card row" method="post">
+<input name="name" required placeholder="{{%files:tags.form.name.placeholder}}" aria-label="{{%files:tags.form.name.label}}">
+<input type="color" name="color" value="#5f3dc4" aria-label="{{%files:tags.form.color.label}}">
+<button class="primary" name="action" value="create">{{%files:tags.create.submit}}</button>
+</form>
+<section class="card">
+{{?list}}{{#list}}<form class="row tag" method="post">
+<input type="hidden" name="id" value="{{id}}">
+<input type="color" name="color" value="{{color}}" aria-label="{{%files:tags.form.color.label}}">
+<input name="name" value="{{name}}" required aria-label="{{%files:tags.form.name.label}}">
+<span class="muted">{{%files:page.title}}: {{count}}</span>
+<button name="action" value="save">{{%common:actions.save}}</button>
+<button class="danger" name="action" value="delete" data-confirm="{{%files:tags.delete}}: {{name}}?">{{%common:actions.delete}}</button>
+</form>{{/list}}{{/list}}
+{{^list}}<p class="muted">{{%files:tags.empty}}</p>{{/list}}
+</section>
+{{>foot}}

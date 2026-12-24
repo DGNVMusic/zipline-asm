@@ -10,6 +10,15 @@
 </div>{{/recent}}
 {{^recent}}<p class="muted">{{%dashboard:recents.empty}}</p>{{/recent}}
 </section>
+{{#quota}}<section class="card">
+{{#maxBytes}}<p>{{usedBytes|bytes}} / {{maxBytes}}</p>{{/maxBytes}}
+{{#maxFiles}}<p>{{%files:page.title}}: {{usedFiles}} / {{maxFiles}}</p>{{/maxFiles}}
+{{#maxUrls}}<p>{{%layout:nav.urls}}: {{usedUrls}} / {{maxUrls}}</p>{{/maxUrls}}
+</section>{{/quota}}
+<section class="card">
+<h2>{{%dashboard:activity.title}}</h2>
+<svg class="chart" viewBox="0 0 600 100" preserveAspectRatio="none" role="img" aria-label="{{%dashboard:activity.uploads}}">{{#activity}}<rect x="{{x}}" y="{{y}}" width="16" height="{{h}}"><title>{{day}}: {{uploads}}</title></rect>{{/activity}}</svg>
+</section>
 <h2>{{%dashboard:stats.title}}</h2>
 <p class="muted">{{%dashboard:stats.description}}</p>
 {{#stats}}<div class="stats">

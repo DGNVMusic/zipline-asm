@@ -1,0 +1,10 @@
+{{>head}}
+{{#folder}}<h1>{{name}}</h1>
+<p class="row">{{#parent}}<a class="button" href="/folder/{{id}}">← {{name}}</a>{{/parent}}{{#uploadUrl}}<a class="button primary" href="{{uploadUrl}}">{{%common:actions.upload}}</a>{{/uploadUrl}}</p>
+{{?children}}<p class="row">{{#children}}<a class="button" href="/folder/{{id}}">📁 {{name}}</a>{{/children}}</p>{{/children}}{{/folder}}
+{{?files}}<section class="card"><table>
+{{#files}}<tr><td><a href="/view/{{name|url}}">{{name}}</a></td><td>{{size|bytes}}</td><td>{{createdAt|date}}</td><td><a href="{{url}}">{{%common:actions.open}}</a></td></tr>{{/files}}
+</table></section>{{/files}}
+{{^files}}<p class="muted">{{%files:views.noFiles}}</p>{{/files}}
+<nav class="pager">{{#prev}}<a class="button" href="?page={{prev}}">←</a>{{/prev}}{{#next}}<a class="button" href="?page={{next}}">→</a>{{/next}}</nav>
+{{>foot}}

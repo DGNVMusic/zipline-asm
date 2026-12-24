@@ -1,0 +1,21 @@
+{{>head}}
+<h1>{{%layout:nav.folders}}</h1>
+<form class="card" method="post">
+<h2>{{%common:actions.create}}</h2>
+<div class="fields">
+<label>Name<input name="name" required></label>
+<label>Parent folder<select name="parentId"><option value="">—</option>{{#list}}<option value="{{id}}">{{name}}</option>{{/list}}</select></label>
+</div>
+<label class="check"><input type="checkbox" name="isPublic">Public</label>
+<button class="primary" name="action" value="create">{{%common:actions.create}}</button>
+</form>
+<section class="card">
+{{?list}}<table>
+<tr><th>Name</th><th>Parent</th><th>{{%files:page.title}}</th><th>Public</th><th></th></tr>
+{{#list}}<tr><td><a href="/dashboard/folders/{{id}}">{{name}}</a></td><td>{{parentName}}</td><td>{{fileCount}}</td>
+<td>{{#public}}<a href="/folder/{{id}}" target="_blank" rel="noopener">{{%common:actions.open}}</a>{{/public}}{{^public}}—{{/public}}</td>
+<td><form method="post" data-confirm="{{%common:actions.delete}}: {{name}}?"><input type="hidden" name="id" value="{{id}}"><button class="danger" name="action" value="delete">{{%common:actions.delete}}</button></form></td></tr>{{/list}}
+</table>{{/list}}
+{{^list}}<p class="muted">{{%common:table.noRecords}}</p>{{/list}}
+</section>
+{{>foot}}

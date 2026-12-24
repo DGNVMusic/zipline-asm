@@ -103,19 +103,16 @@ Used as the specification while porting:
 
 ### Phase 6 status (2026-12-24)
 
-Partly done. These match upstream in the side-by-side tests (781 checks, 0 differences): file
-requests (owner routes, public page and upload, export, the `fileRequest` file filter), chunked
-uploads, ZIP exports of folders and users, folders and
-public folders, tags, users and quotas, invites and registration, server settings with live reload,
-profile avatar, quick links and view settings, activity, public and web configuration, themes, disk
-status, statistics, rate limits and the clean-up actions. Scheduled tasks run in their own process;
-the tests check only that they delete what has expired.
+Done. The routes match upstream in the side-by-side tests (835 checks, 0 differences): file requests,
+chunked uploads, ZIP exports, folders, tags, users and quotas, invites and registration, server
+settings, profile and view settings, activity, configuration, themes, disk status, statistics, rate
+limits, the clean-up actions, server export, v3 and v4 import and the `ctl` commands. The OpenAPI file
+is upstream's, filtered to the routes here. Scheduled tasks run in their own process; the tests check
+only that they delete what has expired. The dashboard pages are covered by
+`tests/database/test_pages.py`; its JavaScript has no automated test.
 
-Left, roughly in this order:
-
-3. Server export, v3 and v4 import.
-4. `ctl` commands and the OpenAPI file.
-5. Dashboard pages for everything in this phase, including the SVG charts.
+Upstream's `ctl export-config` crashes, so the comparison patches the temporary copy of upstream that
+it runs.
 
 Known gaps: `/api/version` answers `6001` until the HTTP client of phase 7; the thumbnails action
 answers `9002` until phase 11; unknown keys in `websiteExternalLinks` are kept, where upstream drops

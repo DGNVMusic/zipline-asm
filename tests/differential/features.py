@@ -5,6 +5,8 @@ import os
 import time
 import urllib.parse
 
+from transfer import transfer
+
 auth = {"authorization": lambda side: side.token}
 
 
@@ -905,6 +907,7 @@ def features(d, upload, remember):
     chunked(d)
     statistics(d, call)
     exports(d)
+    transfer(d)
     maintenance(d, call, upload, remember)
     d.rows("user rows", 'SELECT "username", "role", "avatar" IS NULL FROM "User" ORDER BY "username"')
     d.rows("invite rows", 'SELECT "uses", "maxUses", "expiresAt" IS NULL FROM "Invite" ORDER BY "createdAt"')

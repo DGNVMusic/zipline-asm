@@ -9,6 +9,7 @@
 <a class="button" href="/api/user/files/{{id}}/raw?download=true{{#token}}&amp;token={{token|url}}{{/token}}">{{%file:actions.download}}</a>
 <button type="button" data-copy="{{files_route}}/{{name|url}}">{{%file:actions.copyLink}}</button>
 <button type="button" data-copy="/raw/{{name|url}}">{{%file:actions.copyRawLink}}</button>
+<a class="button" href="/dashboard/files/{{id}}/organise">{{%layout:nav.folders}} · {{%files:tags.title}}</a>
 <form method="post" action="/dashboard/files/{{id}}/favorite">{{#favorite}}<input type="hidden" name="favorite" value="false"><button>★ {{%file:actions.unfavorite}}</button>{{/favorite}}{{^favorite}}<input type="hidden" name="favorite" value="true"><button>☆ {{%file:actions.favorite}}</button>{{/favorite}}</form>
 <form method="post" action="/dashboard/files/{{id}}/delete" data-confirm="{{%file:delete.message}}"><button class="danger">{{%file:actions.delete}}</button></form>
 </div>

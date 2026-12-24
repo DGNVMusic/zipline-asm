@@ -1,0 +1,38 @@
+{{>head}}
+<h1>{{%fileRequests:title}}</h1>
+<p class="muted">{{%fileRequests:description}}</p>
+<section class="card">
+{{?list}}<table>
+<tr><th>{{%fileRequests:table.columns.name}}</th><th>{{%fileRequests:table.columns.status}}</th><th>{{%fileRequests:receivedFiles}}</th><th>{{%fileRequests:table.columns.created}}</th><th></th></tr>
+{{#list}}<tr><td><a href="/dashboard/requests/{{id}}">{{name}}</a><br><a class="muted" href="{{link}}" target="_blank" rel="noopener">{{link}}</a></td>
+<td>{{#enabled}}{{%fileRequests:status.open}}{{/enabled}}{{^enabled}}{{%fileRequests:status.closed}}{{/enabled}}</td>
+<td>{{receivedFiles}} · {{receivedBytes|bytes}}</td><td>{{createdAt|date}}</td>
+<td><form class="row" method="post"><input type="hidden" name="id" value="{{id}}"><button type="button" data-copy="{{link}}">{{%fileRequests:copy}}</button>
+{{#enabled}}<button name="action" value="pause">{{%fileRequests:pause}}</button>{{/enabled}}{{^enabled}}<button name="action" value="resume">{{%fileRequests:resume}}</button>{{/enabled}}
+<a class="button" href="/api/user/file-requests/{{id}}/export">{{%fileRequests:downloadZip}}</a>
+<button class="danger" name="action" value="delete" data-confirm="{{%fileRequests:delete.button}}?">{{%common:actions.delete}}</button></form></td></tr>{{/list}}
+</table>{{/list}}
+{{^list}}<p class="muted">{{%fileRequests:empty.title}}</p>{{/list}}
+</section>
+<form class="card" method="post">
+<h2>{{%fileRequests:form.createTitle}}</h2>
+<div class="fields">
+<label>{{%fileRequests:form.name}}<input name="name" maxlength="120" required value="{{name}}"></label>
+<label>{{%fileRequests:form.vanity}}<input name="vanity" maxlength="100" pattern="[a-zA-Z0-9_\-]*" value="{{vanity}}"><small>{{%fileRequests:form.vanityHelp}}</small></label>
+<label>{{%fileRequests:form.description}}<input name="description" maxlength="2000" value="{{description}}"><small>{{%fileRequests:form.descriptionHelp}}</small></label>
+<label>{{%fileRequests:form.folder}}<select name="folderId"><option value="">{{%fileRequests:form.rootFolder}}</option>{{#folderOptions}}<option value="{{id}}"{{#selected}} selected{{/selected}}>{{name}}</option>{{/folderOptions}}</select></label>
+<label>{{%fileRequests:form.maxFiles}}<input type="number" min="1" name="maxFiles" value="{{maxFiles}}"></label>
+<label>{{%fileRequests:form.storageLimit}} (MB)<input type="number" min="0" step="any" name="maxBytes" value="{{maxMB}}"></label>
+<label>{{%fileRequests:form.closeSize}} (MB)<input type="number" min="0" step="any" name="closeAtBytes" value="{{closeMB}}"></label>
+<label>{{%fileRequests:form.expiresAt}} (UTC)<input type="datetime-local" name="expiresAt" value="{{expires}}"><small>{{%fileRequests:form.expiresAtHelp}}</small></label>
+<label>{{%fileRequests:form.allowedTypes}}<input name="allowedTypes" value="{{types}}" placeholder="{{%fileRequests:form.allowedTypesPlaceholder}}"></label>
+<label>{{%fileRequests:form.password}}<input type="password" name="password" maxlength="256" autocomplete="new-password"><small>{{%fileRequests:form.passwordHelp}}</small></label>
+</div>
+{{?tagOptions}}<p class="row">{{#tagOptions}}<label class="check"><input type="checkbox" name="tag" value="{{id}}">{{name}}</label>{{/tagOptions}}</p>{{/tagOptions}}
+<label class="check"><input type="checkbox" name="enabled" checked>{{%fileRequests:form.enabled}}</label>
+<label class="check"><input type="checkbox" name="showReceivedFiles">{{%fileRequests:form.showReceivedFiles}}</label>
+<label class="check"><input type="checkbox" name="allowUploaderInfo">{{%fileRequests:form.allowUploaderInfo}}</label>
+<label class="check"><input type="checkbox" name="allowUploadOptions" checked>{{%fileRequests:form.allowUploadOptions}}</label>
+<button class="primary" name="action" value="create">{{%fileRequests:form.create}}</button>
+</form>
+{{>foot}}

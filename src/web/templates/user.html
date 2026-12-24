@@ -1,0 +1,30 @@
+{{>head}}
+{{#user}}<h1>{{username}}</h1>
+<p class="row"><a class="button" href="/dashboard/admin/users">← {{%layout:nav.users}}</a></p>
+<form class="card" method="post">
+<div class="fields">
+<label>{{%settings:user.form.username.label}}<input name="username" value="{{username}}" autocomplete="off"></label>
+<label>{{%settings:user.form.password.label}}<input type="password" name="password" autocomplete="new-password"><small>{{%settings:user.form.password.description}}</small></label>
+<label>Role<select name="role">{{#roles}}<option{{#selected}} selected{{/selected}}>{{id}}</option>{{/roles}}</select></label>
+</div>
+<button class="primary" name="action" value="save">{{%common:actions.save}}</button>
+</form>
+<form class="card" method="post">
+<h2>Quota</h2>
+<div class="fields">
+<label>Files are limited by<select name="filesType"><option value="NONE">nothing</option><option value="BY_BYTES"{{#byBytes}} selected{{/byBytes}}>size</option><option value="BY_FILES"{{#byFiles}} selected{{/byFiles}}>number</option></select></label>
+<label>Size, such as 500mb<input name="maxBytes" value="{{#quota}}{{maxBytes}}{{/quota}}"></label>
+<label>Number of files<input type="number" min="1" name="maxFiles" value="{{#quota}}{{maxFiles}}{{/quota}}"></label>
+<label>Number of short URLs<input type="number" min="1" name="maxUrls" value="{{#quota}}{{maxUrls}}{{/quota}}"></label>
+</div>
+<button class="primary" name="action" value="quota">{{%common:actions.save}}</button>
+</form>
+<form class="card" method="post" data-confirm="{{%common:actions.delete}}: {{username}}?">
+<label class="check"><input type="checkbox" name="delete">Delete their files and short URLs too</label>
+<button class="danger" name="action" value="delete">{{%common:actions.delete}}</button>
+</form>{{/user}}
+<section class="card"><h2>{{%files:page.title}}</h2>
+{{#files}}{{?page}}<table>{{#page}}<tr><td><a href="/dashboard/files/{{id}}">{{name}}</a></td><td>{{size|bytes}}</td><td>{{createdAt|date}}</td></tr>{{/page}}</table>{{/page}}
+{{^page}}<p class="muted">{{%files:views.noFiles}}</p>{{/page}}{{/files}}
+</section>
+{{>foot}}

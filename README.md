@@ -17,18 +17,16 @@ assembly. No libc, no libraries, only raw Linux system calls. It is a proof of c
 
 ## Status
 
-Phases 0 to 5 of [PLAN.md](PLAN.md) are done: **ShareX and curl can upload and download, and there is a
-dashboard** for signing in, uploading and managing your own files and short URLs. It is rendered on the
-server and works without JavaScript; a small script adds drag and drop, copy buttons and delete
-confirmations. It has upstream's 13 languages, its built-in themes (plus `./themes/*.theme.json`) and
-the PWA manifest.
-
-Phase 6 is partly done: its API routes below work and match upstream's in side-by-side tests, but
-apart from the public page of a file request, the dashboard has no pages for them yet.
+Phases 0 to 6 of [PLAN.md](PLAN.md) are done: **ShareX and curl can upload and download, and there is a
+dashboard** for files, folders, tags, short URLs, file requests, statistics, users, invites and the
+server's settings. It is rendered on the server and most of it works without JavaScript; a small script
+adds drag and drop, copy buttons, delete confirmations, uploads in chunks, choosing an avatar and
+importing an export. It has upstream's 13 languages, its built-in themes (plus `./themes/*.theme.json`)
+and the PWA manifest. Some labels on the newer pages are in English only.
 
 | Works | Routes |
 | --- | --- |
-| Dashboard: home with statistics, files, uploads, URLs, settings, ShareX configs | `/dashboard`, `/auth/login`, `/auth/setup` |
+| Dashboard: home with statistics, files, uploads, URLs, settings, ShareX configs | `/dashboard`, `/auth/login`, `/auth/register`, `/auth/setup`, `/folder/:id` |
 | Your files: list, search, sort, edit, rename, favourite, delete, in bulk | `/api/user/files`, `/api/user/recent`, `/api/user/stats` |
 | Changing your username and password | `PATCH /api/user` |
 | First setup, login with password (and TOTP for accounts that already have it), logout | `/api/setup`, `/api/auth/login`, `/api/auth/logout` |
@@ -48,6 +46,9 @@ apart from the public page of a file request, the dashboard has no pages for the
 | Public and web configuration, themes, disk status | `/api/server/public`, `/api/server/settings/web`, `/api/server/themes`, `/api/server/status` |
 | Statistics | `/api/stats` |
 | Clean-up actions | `/api/server/clear_temp`, `clear_zeros`, `requery_size` |
+| Server export, and import of v3 and v4 exports | `/api/server/export`, `/api/server/import/v3`, `/v4` |
+| Command line | `zipline ctl read-config`, `list-users`, `set-user`, `import-dir`, `export-config` |
+| OpenAPI description | `ZIPLINE_OUTPUT_OPENAPI=true` writes `./openapi.json` and exits |
 
 Scheduled tasks remove expired and viewed-out files, used-up invites and orphaned thumbnails, and record
 statistics. API routes are rate limited as upstream's are, which is on by default, and the password
@@ -66,11 +67,7 @@ It has had no security review. Keys and passwords are not wiped from memory afte
 
 Not built yet:
 
-- Dashboard pages for folders, tags, users, invites, settings and statistics.
-- Dashboard pages for creating and managing file requests (use the API).
-- The server export, v3/v4 import, `ctl` commands, the OpenAPI file, turning two-factor codes on or
-  off.
-- The dashboard's upload page does not send files in chunks.
+- Turning two-factor codes on or off.
 - Thumbnails, image compression, GPS removal (uploads keep their metadata), webhooks, S3, OAuth,
   passkeys, Discord component layouts.
 - `/api/version` answers `6001`: there is no way to ask GitHub yet.
@@ -79,6 +76,10 @@ Not built yet:
 
 Different on purpose, or simpler:
 
+- A server export to be imported can be at most 256 MB.
+- `ctl` has no commands for the built-in PGlite database, which this server does not have.
+- The OpenAPI file is generated from upstream by `scripts/openapi.py`, limited to the routes here, and
+  embedded in the binary.
 - The dashboard's pages and addresses are its own, not a copy of upstream's React app. The theme and
   language are kept in cookies, and dates are shown in UTC.
 - A file over the size limit is refused with `E5001` and the limit. Upstream answers "no files".

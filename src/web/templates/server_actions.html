@@ -1,0 +1,29 @@
+{{>head}}
+<h1>{{%layout:nav.serverActions}}</h1>
+<section class="card"><h2>Status</h2><pre>{{statusText}}</pre></section>
+{{#resultText}}<section class="card"><h2>Result</h2><pre>{{resultText}}</pre></section>{{/resultText}}
+<form class="card" method="post" data-confirm="{{%common:warning.title}}">
+<h2>Temporary files</h2><button name="action" value="temp">Clear temporary files</button>
+</form>
+<form class="card" method="post" data-confirm="{{%common:warning.title}}">
+<h2>Empty files</h2><p>{{zeroCount}} files of zero bytes.</p><button class="danger" name="action" value="zeros">Delete them</button>
+</form>
+<form class="card" method="post" data-confirm="{{%common:warning.title}}">
+<h2>File sizes</h2>
+<label class="check"><input type="checkbox" name="forceUpdate">Update every file, not only those of zero bytes</label>
+<label class="check"><input type="checkbox" name="forceDelete">Delete records whose file is missing</label>
+<button name="action" value="requery">Read sizes again</button>
+</form>
+{{#super}}<section class="card"><h2>Export</h2><p class="row"><a class="button" href="/api/server/export">Download export</a><a class="button" href="/api/server/export?nometrics=true">Without statistics</a></p></section>
+<form class="card" data-import method="post">
+<h2>Import</h2>
+<div class="fields">
+<label>Version<select name="version"><option value="4">Zipline 4</option><option value="3">Zipline 3</option></select></label>
+<label>Export file<input type="file" name="export" accept="application/json,.json" required></label>
+<label>User id in the export that is you (optional)<input name="merge"></label>
+</div>
+<button class="primary">Import</button>
+<pre data-import-result></pre>
+<noscript><p class="muted">Importing needs JavaScript.</p></noscript>
+</form>{{/super}}
+{{>foot}}

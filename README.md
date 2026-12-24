@@ -14,6 +14,9 @@ server and works without JavaScript; a small script adds drag and drop, copy but
 confirmations. It has upstream's 13 languages, its built-in themes (plus `./themes/*.theme.json`) and
 the PWA manifest.
 
+Phase 6 is partly done: its API routes below work and match upstream's in side-by-side tests, but the
+dashboard has no pages for them yet.
+
 | Works | Routes |
 | --- | --- |
 | Dashboard: home with statistics, files, uploads, URLs, settings, ShareX configs | `/dashboard`, `/auth/login`, `/auth/setup` |
@@ -26,26 +29,37 @@ the PWA manifest.
 | Short URLs with vanity names, passwords and view limits | `/api/user/urls`, `/go/:id` |
 | Password forms for protected files and URLs | `/view/:id`, `/view/url/:id` |
 | Healthcheck and robots.txt | `/api/healthcheck`, `/robots.txt` |
+| Folders (also public ones) and tags | `/api/user/folders`, `/api/user/tags`, `/api/server/folder/:id` |
+| Users, quotas, invites, registration | `/api/users`, `/api/auth/invites`, `/api/auth/register` |
+| Server settings, applied without a restart | `/api/server/settings` |
+| Avatar, quick links, view settings, activity | `PATCH /api/user`, `/api/user/avatar`, `/api/user/activity` |
+| Public and web configuration, themes, disk status | `/api/server/public`, `/api/server/settings/web`, `/api/server/themes`, `/api/server/status` |
+| Statistics | `/api/stats` |
+| Clean-up actions | `/api/server/clear_temp`, `clear_zeros`, `requery_size` |
+
+Scheduled tasks remove expired and viewed-out files, used-up invites and orphaned thumbnails, and record
+statistics. API routes are rate limited as upstream's are, which is on by default.
 
 It runs on upstream's database: it creates it if needed and applies upstream's migrations, adopting a
 Prisma-era database as upstream does. Password hashes, API tokens and encrypted values are in
 upstream's formats.
 
-It has had no security review. Keys and passwords are not wiped from memory after use. **There are no
-rate limits, so nothing slows down password guessing.**
+It has had no security review. Keys and passwords are not wiped from memory after use. **The dashboard's
+sign-in form and the password forms of protected files and URLs are not rate limited, so nothing slows
+down password guessing there.** Only the API routes are.
 
 ## Known differences from upstream
 
 Not built yet:
 
-- Other users and everything about managing them, folders, tags, invites, metrics, avatars, quick
-  links, view settings, turning two-factor codes on or off, and the server's settings. The API
-  answers `9002` for the parts of a request that need them.
-- Thumbnails, image compression, GPS removal (uploads keep their metadata), chunked uploads, file
-  requests, webhooks, S3, OAuth, passkeys, Discord component layouts.
+- Dashboard pages for folders, tags, users, invites, settings and statistics.
+- File requests, chunked uploads, ZIP and server exports, v3/v4 import, `ctl` commands, the OpenAPI
+  file, turning two-factor codes on or off.
+- Thumbnails, image compression, GPS removal (uploads keep their metadata), webhooks, S3, OAuth,
+  passkeys, Discord component layouts.
+- `/api/version` answers `6001`: there is no way to ask GitHub yet.
 - File pages: `/view` only asks for a password or links to the file. In the dashboard, only images,
   video and audio are previewed.
-- Rate limits, scheduled clean-up (expired files are removed when someone asks for them).
 
 Different on purpose, or simpler:
 
@@ -58,7 +72,7 @@ Different on purpose, or simpler:
 - Random-word file names use the whole word list, and date names are in UTC.
 - Pages that are not found answer in plain text outside `/api/`.
 - Views are de-duplicated by the address of the connection, so behind a reverse proxy by the proxy's.
-  `CORE_TRUST_PROXY` is not supported.
+  `CORE_TRUST_PROXY` is only used by rate limits, for IPv4 proxies.
 
 Server and database:
 
@@ -67,7 +81,6 @@ Server and database:
   Compose service name does not work.
 - Database connections are not encrypted, and `sslmode=require` and stricter are refused. Passwords
   are checked with SCRAM-SHA-256 or sent in clear if the server asks; `md5` is not supported.
-- Settings are read once at start-up.
 - No CORS headers or `OPTIONS` preflight. Dashboard forms sent from another site are refused.
 - Requests sent with `Transfer-Encoding: chunked` get a 501.
 - Log timestamps are UTC, not local time.

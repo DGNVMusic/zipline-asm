@@ -7,7 +7,7 @@
 %include "app.inc"
 
 extern arena_init, arena_alloc, json_parse, json_get, mem_eq, mem_copy, read_file
-extern sb_put, sb_putc, sb_put_u64, json_escape
+extern sb_put, sb_putc, sb_put_u64, json_escape, json_write
 
 %define THEMES_MAX 48
 %define ARENA_SIZE (2 << 20)
@@ -37,6 +37,25 @@ builtins:
     BUILTIN "midnight_blue"
     BUILTIN "midnight_purple"
 builtins_end:
+%define BUILTINS ((builtins_end - builtins) / 16)
+
+; PROVIDER name, the colour of all its shades
+%macro PROVIDER 2
+section .rodata
+%%n: db %1
+%%len equ $ - %%n
+%%c: db %2
+section .data
+    dq %%n, %%len, %%c
+%endmacro
+section .data
+align 8
+providers:
+    PROVIDER "google", "#4285F4"
+    PROVIDER "github", "#24292E"
+    PROVIDER "oidc", "#72abcf"
+    PROVIDER "discord", "#5865F2"
+providers_end:
 
 ; PALETTE name, ten colours (Mantine's defaults, for themes that leave them out)
 %macro PALETTE 11
@@ -294,6 +313,227 @@ FUNC theme_find
 .none:
     xor eax, eax
 .out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; themes_json(sb): every theme as /api/server/themes lists them: the custom ones
+; first, each with its id, the sign-in colours and a main background
+FUNC themes_json
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r14, rdi
+    mov esi, '['
+    call sb_putc
+    mov r15d, BUILTINS              ; custom themes were added after those
+    xor r13d, r13d                  ; how many are written
+.next:
+    cmp r13, [count]
+    jae .done
+    cmp r15, [count]
+    jb .index
+    xor r15d, r15d
+.index:
+    lea rax, [themes]
+    mov r12, [rax + r15 * 8]
+    mov rdi, r14
+    test r13, r13
+    jz .open
+    mov esi, ','
+    call sb_putc
+    mov rdi, r14
+.open:
+    mov esi, '{'
+    call sb_putc
+    ; every member but the two that are completed below
+    mov rbx, [r12 + JSON.child]
+.member:
+    test rbx, rbx
+    jz .colors
+    mov rdi, [rbx + JSON.key]
+    mov rsi, [rbx + JSON.key_len]
+    lea rdx, [k_colors]
+    mov ecx, k_colors_len
+    call mem_eq
+    test eax, eax
+    jnz .skip
+    mov rdi, [rbx + JSON.key]
+    mov rsi, [rbx + JSON.key_len]
+    lea rdx, [k_background]
+    mov ecx, k_background_len
+    call mem_eq
+    test eax, eax
+    jz .write
+    cmp qword [rbx + JSON.len], 0
+    je .skip
+.write:
+    mov rdi, r14
+    mov rsi, [rbx + JSON.key]
+    mov rdx, [rbx + JSON.key_len]
+    call json_key
+    mov rdi, r14
+    mov rsi, rbx
+    call json_write
+    mov rdi, r14
+    mov esi, ','
+    call sb_putc
+.skip:
+    mov rbx, [rbx + JSON.next]
+    jmp .member
+.colors:
+    mov rdi, r14
+    SBL `"colors":{`
+    mov rdi, r12
+    lea rsi, [k_colors]
+    mov edx, k_colors_len
+    call json_get
+    xor r12d, r12d                  ; the theme's own colours, if any
+    test rax, rax
+    jz .provider
+    cmp qword [rax + JSON.type], J_OBJECT
+    jne .provider
+    mov r12, rax
+    mov rbx, [rax + JSON.child]
+.own:
+    test rbx, rbx
+    jz .provider
+    mov rdi, r14
+    mov rsi, [rbx + JSON.key]
+    mov rdx, [rbx + JSON.key_len]
+    call json_key
+    mov rdi, r14
+    mov rsi, rbx
+    call json_write
+    mov rdi, r14
+    mov esi, ','
+    call sb_putc
+    mov rbx, [rbx + JSON.next]
+    jmp .own
+.provider:
+    lea rbx, [providers]
+.each:
+    lea rax, [providers_end]
+    cmp rbx, rax
+    jae .closed
+    test r12, r12
+    jz .lacks
+    mov rdi, r12
+    mov rsi, [rbx]
+    mov rdx, [rbx + 8]
+    call json_get
+    test rax, rax
+    jnz .has
+.lacks:
+    mov rdi, r14
+    mov rsi, [rbx]
+    mov rdx, [rbx + 8]
+    call json_key
+    mov rdi, r14
+    mov esi, '['
+    call sb_putc
+    push r12
+    mov r12d, 10
+.shade:
+    mov rdi, r14
+    mov esi, '"'
+    call sb_putc
+    mov rdi, r14
+    mov rsi, [rbx + 16]
+    mov edx, 7
+    call sb_put
+    mov rdi, r14
+    mov esi, '"'
+    call sb_putc
+    dec r12
+    jz .shaded
+    mov rdi, r14
+    mov esi, ','
+    call sb_putc
+    jmp .shade
+.shaded:
+    pop r12
+    mov rdi, r14
+    SBL "],"
+.has:
+    add rbx, 24
+    jmp .each
+.closed:
+    mov rax, [r14 + SB.ptr]
+    add rax, [r14 + SB.len]
+    cmp byte [rax - 1], ','
+    jne .ended
+    dec qword [r14 + SB.len]
+.ended:
+    mov rdi, r14
+    mov esi, '}'
+    call sb_putc
+    ; a theme without a main background is given one
+    lea rax, [themes]
+    mov r12, [rax + r15 * 8]
+    mov rdi, r12
+    lea rsi, [k_background]
+    mov edx, k_background_len
+    call text_of
+    test rax, rax
+    jz .default
+    test rdx, rdx
+    jnz .complete
+.default:
+    mov rdi, r12
+    lea rsi, [k_scheme]
+    mov edx, k_scheme_len
+    call text_of
+    mov rdi, rax
+    mov rsi, rdx
+    lea rdx, [v_light]
+    mov ecx, v_light_len
+    call mem_eq
+    mov ebx, eax
+    mov rdi, r14
+    test ebx, ebx
+    jz .dark
+    SBL `,"mainBackgroundColor":"color-mix(in srgb, var(--mantine-color-white), black 3%)"`
+    jmp .complete
+.dark:
+    SBL `,"mainBackgroundColor":"color-mix(in srgb, var(--mantine-color-gray-9), black 45%)"`
+.complete:
+    mov rdi, r14
+    mov esi, '}'
+    call sb_putc
+    inc r13
+    inc r15
+    jmp .next
+.done:
+    mov rdi, r14
+    mov esi, ']'
+    call sb_putc
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; json_key(sb, name, len): "name":
+json_key:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, rdx
+    mov esi, '"'
+    call sb_putc
+    mov rdi, rbx
+    mov rsi, r12
+    mov rdx, r13
+    call json_escape
+    mov rdi, rbx
+    SBL `":`
     pop r13
     pop r12
     pop rbx

@@ -187,6 +187,7 @@ FUNC api_setup_post
 %endmacro
     REQUIRED k_username, SU.user
     REQUIRED k_password, SU.pass
+    RATE 1, 5, 1, 0, .out
 
     mov rdi, [rsp + SU.pass]
     mov rsi, [rsp + SU.pass + 8]
@@ -423,6 +424,7 @@ FUNC api_login
     mov [rsp + LG.code], rax
     mov [rsp + LG.code + 8], rdx
 .no_code:
+    RATE 2, 10, 7, 0, .out
 
     DBP 0, [rsp + LG.user], [rsp + LG.user + 8]
     DBCALL db_exec, sql_login, 1
@@ -693,6 +695,7 @@ FUNC api_token_patch
     call auth_require
     test eax, eax
     jz .out
+    RATE 3, 1, 1, 1, .out
     mov rdi, rsp
     call token_create
     test rax, rax

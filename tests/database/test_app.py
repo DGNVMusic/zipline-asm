@@ -55,6 +55,8 @@ class App:
                 "CORE_PORT": str(self.port),
                 "ZIPLINE_WORKERS": str(workers),
                 "CORE_SECRET": SECRET,
+                # on by default, and these tests are faster than that (see differential/ratelimit.py)
+                "RATELIMIT_ENABLED": "false",
                 "DATABASE_URL": Postgres.url(self.database),
                 "DATASOURCE_LOCAL_DIRECTORY": self.uploads,
                 "CORE_TEMP_DIRECTORY": self.temp,

@@ -11,7 +11,7 @@ extern request, response
 extern req_arena, req_query, req_query_len, ralloc, sb_new
 extern reply_json, reply_text, reply_redirect, not_found, api_error, api_internal
 extern sb_put, pct_decode, pct_encode, mem_eq
-extern http_reset
+extern http_reset, settings_sync
 extern page_login, page_setup, page_logout, page_home, page_files, page_files_bulk
 extern page_file, page_file_delete, page_file_favorite, page_upload_file
 extern page_upload_text, page_urls, page_url, page_url_delete, page_settings
@@ -26,6 +26,16 @@ extern api_upload, api_file_password
 extern api_urls_create, api_urls_list, api_url_get, api_url_patch, api_url_delete
 extern api_url_password, urls_route
 extern raw_serve, files_route, view_file, view_url
+extern api_folders_list, api_folders_create, api_folder_get, api_folder_put
+extern api_folder_patch, api_folder_delete
+extern api_tags_list, api_tags_create, api_tag_get, api_tag_patch, api_tag_delete
+extern api_users_list, api_users_create, api_user_one, api_user_edit, api_user_remove, api_user_tags
+extern api_invites_create, api_invites_list, api_invite_get, api_invite_delete, api_invite_web
+extern api_register, api_activity, api_avatar
+extern api_settings_get, api_settings_patch
+extern api_instance_stats, api_public_folder
+extern api_clear_temp, api_zeros_list, api_zeros_clear, api_requery_size, api_thumbnails
+extern api_server_public, api_server_web, api_themes, api_server_status, api_version
 extern api_files_list, api_recent, api_stats, api_file_get, api_file_patch
 extern api_file_raw, api_file_delete, api_files_bulk_patch, api_files_bulk_delete, api_user_patch
 
@@ -33,6 +43,7 @@ extern api_file_raw, api_file_delete, api_files_bulk_patch, api_files_bulk_delet
 %define M_POST   2
 %define M_PATCH  4
 %define M_DELETE 8
+%define M_PUT    16
 %define PARAM_MAX 1024
 
 section .rodata
@@ -41,6 +52,7 @@ LSTR m_head, "HEAD"
 LSTR m_post, "POST"
 LSTR m_patch, "PATCH"
 LSTR m_delete, "DELETE"
+LSTR m_put, "PUT"
 LSTR body_pass, '{"pass":true}'
 LSTR body_robots, {"User-Agent: *", 10, "Disallow: /"}
 LSTR l_dashboard, "/dashboard"
@@ -78,6 +90,45 @@ table:
     ROUTE M_GET,    "/api/user/files/:/raw",       api_file_raw
     ROUTE M_PATCH,  "/api/user/files/:",           api_file_patch
     ROUTE M_DELETE, "/api/user/files/:",           api_file_delete
+    ROUTE M_GET,    "/api/user/folders",           api_folders_list
+    ROUTE M_POST,   "/api/user/folders",           api_folders_create
+    ROUTE M_GET,    "/api/user/folders/:",         api_folder_get
+    ROUTE M_PUT,    "/api/user/folders/:",         api_folder_put
+    ROUTE M_PATCH,  "/api/user/folders/:",         api_folder_patch
+    ROUTE M_DELETE, "/api/user/folders/:",         api_folder_delete
+    ROUTE M_GET,    "/api/user/tags",              api_tags_list
+    ROUTE M_POST,   "/api/user/tags",              api_tags_create
+    ROUTE M_GET,    "/api/user/tags/:",            api_tag_get
+    ROUTE M_PATCH,  "/api/user/tags/:",            api_tag_patch
+    ROUTE M_DELETE, "/api/user/tags/:",            api_tag_delete
+    ROUTE M_GET,    "/api/user/activity",          api_activity
+    ROUTE M_GET,    "/api/user/avatar",            api_avatar
+    ROUTE M_GET,    "/api/users",                  api_users_list
+    ROUTE M_POST,   "/api/users",                  api_users_create
+    ROUTE M_GET,    "/api/users/:",                api_user_one
+    ROUTE M_PATCH,  "/api/users/:",                api_user_edit
+    ROUTE M_DELETE, "/api/users/:",                api_user_remove
+    ROUTE M_GET,    "/api/users/:/tags",           api_user_tags
+    ROUTE M_GET,    "/api/auth/invites/web",       api_invite_web
+    ROUTE M_GET,    "/api/auth/invites",           api_invites_list
+    ROUTE M_POST,   "/api/auth/invites",           api_invites_create
+    ROUTE M_GET,    "/api/auth/invites/:",         api_invite_get
+    ROUTE M_DELETE, "/api/auth/invites/:",         api_invite_delete
+    ROUTE M_POST,   "/api/auth/register",          api_register
+    ROUTE M_GET,    "/api/server/settings",        api_settings_get
+    ROUTE M_PATCH,  "/api/server/settings",        api_settings_patch
+    ROUTE M_GET,    "/api/server/public",          api_server_public
+    ROUTE M_GET,    "/api/server/settings/web",    api_server_web
+    ROUTE M_GET,    "/api/server/themes",          api_themes
+    ROUTE M_GET,    "/api/server/status",          api_server_status
+    ROUTE M_GET,    "/api/version",                api_version
+    ROUTE M_GET,    "/api/stats",                  api_instance_stats
+    ROUTE M_DELETE, "/api/server/clear_temp",      api_clear_temp
+    ROUTE M_GET,    "/api/server/clear_zeros",     api_zeros_list
+    ROUTE M_DELETE, "/api/server/clear_zeros",     api_zeros_clear
+    ROUTE M_POST,   "/api/server/requery_size",    api_requery_size
+    ROUTE M_POST,   "/api/server/thumbnails",      api_thumbnails
+    ROUTE M_GET,    "/api/server/folder/:",        api_public_folder
     ROUTE M_GET,    "/api/user/token",             api_token_get
     ROUTE M_PATCH,  "/api/user/token",             api_token_patch
     ROUTE M_GET,    "/api/user/sessions",          api_sessions_get
@@ -398,6 +449,7 @@ read_method:
     METHOD m_post, M_POST
     METHOD m_patch, M_PATCH
     METHOD m_delete, M_DELETE
+    METHOD m_put, M_PUT
     METHOD m_head, M_GET
     xor ebx, ebx
     jmp .done
@@ -423,6 +475,7 @@ FUNC route
     push r12
     push r13
     mov [req_arena], rdi
+    call settings_sync
     call http_reset
 
     mov rax, [request + REQ.target_ptr]

@@ -101,6 +101,28 @@ Used as the specification while porting:
 | 10 | Syntax highlighting, Markdown, LaTeX to MathML, asciinema, Discord embeds | View pages render the sample files correctly |
 | 11 | GPS removal, ffmpeg thumbnails, then codecs in order: DEFLATE/PNG, JPEG, GIF, WebP, JXL, TIFF, AVIF input | Each codec round-trips a corpus and opens in ffmpeg |
 
+### Phase 6 status (2026-12-24)
+
+Partly done. These match upstream in the side-by-side tests (532 checks, 0 differences): folders and
+public folders, tags, users and quotas, invites and registration, server settings with live reload,
+profile avatar, quick links and view settings, activity, public and web configuration, themes, disk
+status, statistics, rate limits and the clean-up actions. Scheduled tasks run in their own process;
+the tests check only that they delete what has expired.
+
+Left, roughly in this order:
+
+0. Rate limit the forms that bypass the API's limits: `/auth/login`, `/auth/setup`, `/view/:id` and
+   `/view/url/:id`.
+1. File requests: owner routes, the public page and upload, export, the `fileRequest` file filter.
+2. Chunked uploads (partial uploads and incomplete files).
+3. ZIP exports (folder, user, file request), server export, v3 and v4 import.
+4. `ctl` commands and the OpenAPI file.
+5. Dashboard pages for everything in this phase, including the SVG charts.
+
+Known gaps: `/api/version` answers `6001` until the HTTP client of phase 7; the thumbnails action
+answers `9002` until phase 11; unknown keys in `websiteExternalLinks` are kept, where upstream drops
+them; the `issues` of a `1022` are worded differently.
+
 Notes on specific phases:
 
 - **JavaScript:** a few things cannot work without it in a browser (passkeys, chunked uploads,

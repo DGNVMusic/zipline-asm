@@ -1,5 +1,6 @@
 ; PATCH /api/user: username and password (src/server/routes/api/user/index.ts).
-; Avatar, quick links and view settings are not implemented yet.
+; avatar, quick links and view settings. Discord layouts in the view settings are
+; not implemented yet: only null.
 
 %include "macros.inc"
 %include "structs.inc"
@@ -11,6 +12,7 @@ extern read_json, json_get, json_string, json_trimmed, json_escape, sb_new, sb_p
 extern password_hash, password_verify
 extern db_exec, db_script, db_q, db_params
 extern log_begin, log_msg, log_kv, log_end
+extern body_left, body_override, json_write
 
 section .rodata
 LSTR log_name, "api"
@@ -28,6 +30,48 @@ SQL sql_password, `SELECT "password" FROM "User" WHERE "id" = $1`
 SQL sql_update, `UPDATE "User" SET "username" = COALESCE($2, "username"), `, \
     `"password" = COALESCE($3, "password"), "updatedAt" = now() WHERE "id" = $1`
 SQL sql_drop_others, `DELETE FROM "UserSession" WHERE "userId" = $1 AND "id" <> $2`
+; $1 is the whole body from here on
+%define B(k) `($1::jsonb->'`, k, `')`
+%define BOOL_OK(k) `COALESCE(jsonb_typeof($1::jsonb->'view'->'`, k, `') = 'boolean', true)`
+%define TEXT_OK(k) `COALESCE(jsonb_typeof($1::jsonb->'view'->'`, k, `') IN ('string', 'null'), true)`
+%define LINKS `(CASE WHEN jsonb_typeof($1::jsonb->'quickLinks') = 'array' `, \
+    `THEN $1::jsonb->'quickLinks' ELSE '[]'::jsonb END)`
+SQL sql_valid, `SELECT CASE WHEN NOT (`, \
+    `COALESCE(jsonb_typeof(`, B("avatar"), `) IN ('string', 'null'), true) `, \
+    `AND COALESCE(jsonb_typeof(`, B("quickLinks"), `) = 'array', true) `, \
+    `AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(`, LINKS, `) e WHERE jsonb_typeof(e) <> 'string' `, \
+    `OR e #>> '{}' NOT IN ('uploadFile','uploadText','files','folders','urls','metrics','settings',`, \
+    `'administrator','users','invites','serverActions','serverSettings')) `, \
+    `AND (SELECT count(*) = count(DISTINCT e) FROM jsonb_array_elements(`, LINKS, `) e) `, \
+    `AND COALESCE(jsonb_typeof(`, B("view"), `) = 'object', true) `, \
+    `AND `, BOOL_OK("enabled"), ` AND `, BOOL_OK("disableTextFiles"), ` AND `, BOOL_OK("embed"), \
+    ` AND `, BOOL_OK("embedMediaOnly"), ` AND `, BOOL_OK("showMimetype"), ` AND `, BOOL_OK("showTags"), \
+    ` AND `, BOOL_OK("showFolder"), ` AND `, TEXT_OK("content"), ` AND `, TEXT_OK("embedTitle"), \
+    ` AND `, TEXT_OK("embedDescription"), ` AND `, TEXT_OK("embedColor"), ` AND `, TEXT_OK("embedSiteName"), \
+    ` AND COALESCE($1::jsonb->'view'->>'align' IN ('left', 'center', 'right'), NOT COALESCE(`, \
+    `$1::jsonb->'view' ? 'align', false))) THEN 1 `, \
+    `WHEN COALESCE(jsonb_typeof($1::jsonb->'view'->'discordComponentEmbed') <> 'null', false) THEN 2 `, \
+    `ELSE 0 END`
+
+%define NEW_VIEW `($2::jsonb->'view')`
+%define MERGED `(`, VIEW_OF_U, ` || `, NEW_VIEW, `)`
+; an embed layout turns the classic embed off
+%define EMBED `(NOT COALESCE(`, MERGED, `->'discordComponentEmbed'->>'enabled' = 'true', false) `, \
+    `AND COALESCE(`, MERGED, `->>'embed' = 'true', false))`
+SQL sql_profile, `UPDATE "User" u SET `, \
+    `"avatar" = CASE WHEN $2::jsonb ? 'avatar' THEN NULLIF($2::jsonb->>'avatar', '') ELSE u."avatar" END, `, \
+    `"quickLinks" = COALESCE($2::jsonb->'quickLinks', u."quickLinks"), `, \
+    `"view" = CASE WHEN NOT $2::jsonb ? 'view' THEN u."view" ELSE `, VIEW_OF_U, \
+    ` || COALESCE((SELECT jsonb_object_agg(key, CASE `, \
+    `WHEN key IN ('content','embedTitle','embedDescription','embedColor','embedSiteName') `, \
+    `THEN to_jsonb(NULLIF(value #>> '{}', '')) `, \
+    `WHEN key = 'embedMediaOnly' THEN to_jsonb(NOT `, EMBED, ` AND value = 'true'::jsonb) `, \
+    `ELSE value END) FROM jsonb_each(`, NEW_VIEW, `) WHERE key IN `, \
+    `('enabled','disableTextFiles','align','showMimetype','showTags','showFolder','content',`, \
+    `'embedMediaOnly','embedTitle','embedDescription','embedColor','embedSiteName',`, \
+    `'discordComponentEmbed')), '{}') || CASE WHEN `, NEW_VIEW, ` ? 'embed' OR `, NEW_VIEW, \
+    ` ? 'discordComponentEmbed' THEN jsonb_build_object('embed', `, EMBED, `) ELSE '{}' END END, `, \
+    `"updatedAt" = now() WHERE u."id" = $1`
 SQL sql_begin, `BEGIN`
 SQL sql_commit, `COMMIT`
 SQL sql_rollback, `ROLLBACK`
@@ -37,18 +81,23 @@ struc PF
     .password resq 2
     .current  resq 2
     .hash     resb 128
+    .json     resq 2          ; the body, when it changes the profile
+    .extra    resq 1
+    .pad      resq 1
 endstruc
 
 section .text
 
-; UNSUPPORTED key: present in the body -> "Not found"
-%macro UNSUPPORTED 1
+; PRESENT key: note that the profile changes
+%macro PRESENT 1
     mov rdi, rbx
     lea rsi, [%1]
     mov edx, %1_len
     call json_get
     test rax, rax
-    jnz .unsupported
+    setnz al
+    movzx eax, al
+    or [rsp + PF.extra], rax
 %endmacro
 
 ; OPTIONAL key, slot: a string that is not empty once trimmed
@@ -75,6 +124,11 @@ FUNC api_user_patch
     call auth_require
     test eax, eax
     jz .out
+    mov r12, [body_left]
+    cmp qword [body_override], 0
+    je .length
+    mov r12, [body_override + 8]
+.length:
     call read_json
     test rax, rax
     jz .out
@@ -89,9 +143,36 @@ FUNC api_user_patch
     je .schema
     mov [rsp + PF.current], rax
     mov [rsp + PF.current + 8], rdx
-    UNSUPPORTED k_avatar
-    UNSUPPORTED k_links
-    UNSUPPORTED k_view
+    PRESENT k_avatar
+    PRESENT k_links
+    PRESENT k_view
+    cmp qword [rsp + PF.extra], 0
+    je .checked
+    lea rdi, [r12 + r12 * 2]
+    lea rdi, [rdi + rdi + 64]       ; every byte might be escaped
+    call sb_new
+    mov r13, rax
+    mov rdi, rax
+    mov rsi, rbx
+    call json_write
+    cmp qword [r13 + SB.overflow], 0
+    jne .schema
+    mov rax, [r13 + SB.ptr]
+    mov [rsp + PF.json], rax
+    mov rax, [r13 + SB.len]
+    mov [rsp + PF.json + 8], rax
+    DBP 0, [rsp + PF.json], [rsp + PF.json + 8]
+    DBCALL db_exec, sql_valid, 1
+    test rax, rax
+    jnz .internal
+    mov rax, [db_q + PGQ.first]
+    mov rax, [rax + ROW_CELLS]
+    cmp byte [rax], '1'
+    je .schema
+    cmp byte [rax], '2'
+    je .unsupported
+.checked:
+    RATE 8, 1, 1, 1, .out
 
     cmp qword [rsp + PF.name], 0
     je .password
@@ -140,6 +221,7 @@ FUNC api_user_patch
 .update:
     mov rax, [rsp + PF.name]
     or rax, [rsp + PF.password]
+    or rax, [rsp + PF.extra]
     jz .reply
     lea rdi, [sql_begin]
     mov esi, sql_begin_len
@@ -165,6 +247,14 @@ FUNC api_user_patch
     DBCALL db_exec, sql_update, 3
     test rax, rax
     jnz .undo
+    cmp qword [rsp + PF.extra], 0
+    je .stored
+    DBP 0, [user + USER.id], [user + USER.id_len]
+    DBP 1, [rsp + PF.json], [rsp + PF.json + 8]
+    DBCALL db_exec, sql_profile, 2
+    test rax, rax
+    jnz .undo
+.stored:
     lea rdi, [sql_commit]
     mov esi, sql_commit_len
     call db_script

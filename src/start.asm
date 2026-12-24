@@ -4,7 +4,8 @@
 
 extern env_init, env_setting, log_init, config_load, server_run
 extern db_settings, db_migrate, cfg_db, runtime_load, naming_init, files_init
-extern st_datasource_dir, st_temp_dir, i18n_init, theme_init
+extern shared_init, on_reload
+extern st_datasource_dir, st_temp_dir, i18n_init, theme_init, tasks_register, ratelimit_init
 extern log_begin, log_msg, log_kv, log_end
 
 section .rodata
@@ -100,6 +101,15 @@ make_dirs:
     pop rbx
     ret
 
+; what settings read again after a change may need
+after_reload:
+    sub rsp, 8
+    call naming_init
+    lea rdi, [st_temp_dir]
+    call ensure_dir
+    add rsp, 8
+    ret
+
 ; ensure_dir(setting) -> 0 | -errno (logged)
 ensure_dir:
     push rbx
@@ -179,6 +189,15 @@ _start:
     call theme_init
     test rax, rax
     js .no_memory
+    call shared_init
+    test rax, rax
+    js .no_memory
+    call ratelimit_init
+    test rax, rax
+    js .no_memory
+    lea rax, [after_reload]
+    mov [on_reload], rax
+    call tasks_register
     call server_run
     mov edi, eax
 .exit:

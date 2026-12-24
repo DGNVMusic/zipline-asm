@@ -20,21 +20,6 @@ extern st_disabled_types, st_disabled_default
 
 %define MAX_INT32 0x7fffffff
 
-; The columns upstream returns for a file, without "password" and "url".
-%define FILE_FIELDS `'id', f."id", 'createdAt', `, TS_OPEN, `f."createdAt"`, TS_CLOSE, \
-    `, 'updatedAt', `, TS_OPEN, `f."updatedAt"`, TS_CLOSE, \
-    `, 'deletesAt', `, TS_OPEN, `f."deletesAt"`, TS_CLOSE, \
-    `, 'name', f."name", 'originalName', f."originalName", 'size', f."size", 'type', f."type", `, \
-    `'views', f."views", 'maxViews', f."maxViews", 'favorite', f."favorite", 'anonymous', f."anonymous", `, \
-    `'uploaderName', f."uploaderName", 'uploaderNote', f."uploaderNote", `, \
-    `'discordPreviewMode', f."discordPreviewMode", 'discordComponentEmbed', f."discordComponentEmbed", `, \
-    `'folderId', f."folderId", `, \
-    `'thumbnail', (SELECT json_build_object('path', t."path") FROM "Thumbnail" t WHERE t."fileId" = f."id" LIMIT 1), `, \
-    `'tags', COALESCE((SELECT json_agg(json_build_object('id', g."id", 'createdAt', `, TS_OPEN, `g."createdAt"`, TS_CLOSE, \
-    `, 'updatedAt', `, TS_OPEN, `g."updatedAt"`, TS_CLOSE, \
-    `, 'name', g."name", 'color', g."color")) FROM "_FileToTag" ft JOIN "Tag" g ON g."id" = ft."B" `, \
-    `WHERE ft."A" = f."id"), '[]'::json)`
-
 section .rodata
 LSTR log_name, "files"
 LSTR msg_updated, "file updated"
@@ -113,7 +98,31 @@ SQL sql_count, `SELECT count(*) FROM "File" f`
 SQL sql_where, ` WHERE f."userId" = $1 AND ($2 <> 'dashboard' OR f."type" LIKE 'image/%' `, \
     `OR f."type" LIKE 'video/%' OR f."type" LIKE 'audio/%' OR f."type" LIKE 'text/%') `, \
     `AND (NOT $3::boolean OR f."favorite") AND f."id" NOT IN (SELECT "metadata"->'file'->>'id' `, \
-    `FROM "IncompleteFile" WHERE "userId" = $1 AND "status" <> 'COMPLETE')`
+    `FROM "IncompleteFile" WHERE "userId" = $1 AND "status" <> 'COMPLETE') `, \
+    `AND ($5::text IS NULL OR f."folderId" = $5) AND ($6::jsonb IS NULL OR NOT EXISTS (`, \
+    `SELECT 1 FROM jsonb_array_elements_text($6::jsonb) w(id) WHERE NOT EXISTS (`, \
+    `SELECT 1 FROM "_FileToTag" x WHERE x."A" = f."id" AND x."B" = w.id)))`
+
+; another user's files: $1 the user, $2 the caller, $3 the caller's role
+SQL sql_may_list, `SELECT 1 FROM "User" u WHERE u."id" = $1 AND (u."id" = $2 `, \
+    `OR ($3 = '2' AND u."role"::text <> 'SUPERADMIN') OR ($3 = '1' AND u."role"::text = 'USER'))`
+SQL sql_may_folder, `SELECT 1 FROM "Folder" d JOIN "User" u ON u."id" = d."userId" WHERE d."id" = $1 `, \
+    `AND (u."id" = $2 OR ($3 = '2' AND u."role"::text <> 'SUPERADMIN') OR ($3 = '1' AND u."role"::text = 'USER'))`
+; the tags searched for: as a JSON array, how many, how many of them are the user's
+SQL sql_wanted_tags, `WITH w AS (SELECT btrim(x, E' \t\r\n') AS id FROM unnest(string_to_array($1, ',')) x), `, \
+    `n AS (SELECT id FROM w WHERE id <> '') SELECT COALESCE(jsonb_agg(id), '[]'::jsonb)::text, `, \
+    `count(*)::text, (SELECT count(*) FROM "Tag" g WHERE g."userId" = $2 AND g."id" IN (SELECT id FROM n))::text FROM n`
+
+; a file's new tags must all belong to its owner: $1 ids, $2 file, $3 caller
+SQL sql_bad_tags, `SELECT 1 WHERE (SELECT count(*) FROM "Tag" g WHERE g."userId" = COALESCE((`, \
+    `SELECT "userId" FROM "File" WHERE "id" = $2), $3) AND g."id" IN (SELECT jsonb_array_elements_text($1::jsonb))) `, \
+    `<> jsonb_array_length($1::jsonb)`
+SQL sql_untag, `DELETE FROM "_FileToTag" WHERE "A" = $1`
+SQL sql_tag, `INSERT INTO "_FileToTag" ("A", "B") SELECT $1, x FROM jsonb_array_elements_text($2::jsonb) x `, \
+    `ON CONFLICT DO NOTHING`
+SQL sql_own_folder, `SELECT "name" FROM "Folder" WHERE "id" = $1 AND "userId" = $2`
+SQL sql_bulk_move, `UPDATE "File" SET "folderId" = $2, "updatedAt" = now() `, \
+    `WHERE "id" IN (SELECT jsonb_array_elements_text($1::jsonb)) AND "userId" = $3`
 SQL sql_recent_tail, `)::text, f."name" FROM "File" f WHERE f."userId" = $1 ORDER BY f."createdAt" DESC LIMIT $2::bigint`
 
 SQL sql_one, `SELECT json_build_object(`, FILE_FIELDS, `)::text, u."id", u."role"::text, f."name", f."id" `, \
@@ -168,11 +177,16 @@ struc LQ
     .field    resq 2          ; a search_columns entry
     .query    resq 2          ; pointer 0: no search
     .pattern  resq 2          ; %query%, escaped
+    .target   resq 2          ; whose files
+    .folder   resq 2          ; pointer 0: any
+    .tags     resq 2          ; a JSON array, pointer 0: no tag search
+    .bytags   resq 1
 endstruc
 
 section .bss align=8
 global files_for_page
 files_for_page: resq 1     ; the dashboard wants "password" in searches too
+digit:    resb 8
 lq:       resb LQ_size
 number:   resb 32
 number2:  resb 32
@@ -372,7 +386,13 @@ list_query:
     mov r12, rax
     mov r13, rdx
     IS v_tags
-    jnz .later
+    jz .column
+    mov qword [lq + LQ.bytags], 1
+    lea rax, [v_tags]
+    mov [lq + LQ.field], rax
+    mov qword [lq + LQ.field + 8], v_tags_len
+    jmp .query
+.column:
     mov rdi, r12
     mov rsi, r13
     lea rdx, [search_columns]
@@ -392,6 +412,8 @@ list_query:
     mov [lq + LQ.query + 8], rdx
     mov r12, rax
     mov r13, rdx
+    cmp qword [lq + LQ.bytags], 0
+    jne .others
     lea rdi, [rdx + rdx + 8]
     call ralloc
     mov rbx, rax
@@ -422,14 +444,80 @@ list_query:
     mov [lq + LQ.pattern], rbx
     mov [lq + LQ.pattern + 8], rdx
 .others:
-    ; another user's files, one folder, one file request: not yet
-    PARAM q_id, .no_id
-    jmp .later
-.no_id:
-    PARAM q_folder, .no_folder
-    jmp .later
-.no_folder:
-    PARAM q_request, .ok
+    ; whose files
+    mov rax, [user + USER.id]
+    mov [lq + LQ.target], rax
+    mov rax, [user + USER.id_len]
+    mov [lq + LQ.target + 8], rax
+    PARAM q_id, .folder
+    mov r12, rax
+    mov r13, rdx
+    DBP 0, r12, r13
+    DBP 1, [user + USER.id], [user + USER.id_len]
+    call role_param
+    DBCALL db_exec, sql_may_list, 3
+    test rax, rax
+    jnz .internal
+    cmp qword [db_q + PGQ.nrows], 0
+    je .later
+    mov [lq + LQ.target], r12
+    mov [lq + LQ.target + 8], r13
+.folder:
+    PARAM q_folder, .request
+    test rdx, rdx
+    jz .request
+    mov [lq + LQ.folder], rax
+    mov [lq + LQ.folder + 8], rdx
+    DBP 0, [lq + LQ.folder], [lq + LQ.folder + 8]
+    DBP 1, [user + USER.id], [user + USER.id_len]
+    call role_param
+    DBCALL db_exec, sql_may_folder, 3
+    test rax, rax
+    jnz .internal
+    cmp qword [db_q + PGQ.nrows], 0
+    je .later
+.request:
+    PARAM q_request, .wanted
+    test rdx, rdx
+    jnz .later                      ; file requests: not yet
+.wanted:
+    cmp qword [lq + LQ.bytags], 0
+    je .ok
+    cmp qword [lq + LQ.query], 0
+    je .ok
+    DBP 0, [lq + LQ.query], [lq + LQ.query + 8]
+    DBP 1, [lq + LQ.target], [lq + LQ.target + 8]
+    DBCALL db_exec, sql_wanted_tags, 2
+    test rax, rax
+    jnz .internal
+    mov rbx, [db_q + PGQ.first]
+    test rbx, rbx
+    jz .internal
+    mov rax, [rbx + ROW_CELLS]
+    mov [lq + LQ.tags], rax
+    mov rax, [rbx + ROW_CELLS + 8]
+    mov [lq + LQ.tags + 8], rax
+    mov rax, [rbx + ROW_CELLS + CELL_SIZE]
+    cmp byte [rax], '0'
+    je .nothing                     ; only commas: an empty page
+    mov rdi, rax
+    mov rsi, [rbx + ROW_CELLS + CELL_SIZE + 8]
+    mov rdx, [rbx + ROW_CELLS + 2 * CELL_SIZE]
+    mov rcx, [rbx + ROW_CELLS + 2 * CELL_SIZE + 8]
+    call mem_eq
+    test eax, eax
+    jnz .ok
+    mov edi, 1032
+    call api_error
+    jmp .failed
+.nothing:
+    mov edi, 200
+    STRING rsi, edx, `{"page":[],"search":{"field":"tags","query":[]}}`
+    call reply_json
+    jmp .failed
+.internal:
+    call api_internal
+    jmp .failed
 .later:
     mov edi, 9002
     call api_error
@@ -450,6 +538,16 @@ list_query:
     pop rbx
     ret
 
+; role_param(): parameter 2 is the caller's role, as a digit
+role_param:
+    mov rax, [user + USER.role]
+    add al, '0'
+    mov [digit], al
+    lea rax, [digit]
+    mov [db_params + 2 * 16], rax
+    mov qword [db_params + 2 * 16 + 8], 1
+    ret
+
 ; list_where(sb): append the condition; fill parameters $1..$4
 list_where:
     push rbx
@@ -458,7 +556,7 @@ list_where:
     mov edx, sql_where_len
     call sb_put
     ; the search, on a column from the list above
-    cmp qword [lq + LQ.query], 0
+    cmp qword [lq + LQ.pattern], 0
     je .no_search
     mov rdi, rbx
     SBL ` AND f."`
@@ -469,7 +567,7 @@ list_where:
     mov rdi, rbx
     SBL ` AND $4::text IS NULL`
 .params:
-    DBP 0, [user + USER.id], [user + USER.id_len]
+    DBP 0, [lq + LQ.target], [lq + LQ.target + 8]
     DBP 1, [lq + LQ.filter], [lq + LQ.filter + 8]
     DBPS 2, "f"
     cmp qword [lq + LQ.favorite], 0
@@ -484,6 +582,8 @@ list_where:
     DBPS 2, "t"
 .pattern:
     DBP 3, [lq + LQ.pattern], [lq + LQ.pattern + 8]
+    DBP 4, [lq + LQ.folder], [lq + LQ.folder + 8]
+    DBP 5, [lq + LQ.tags], [lq + LQ.tags + 8]
     pop rbx
     ret
 
@@ -591,13 +691,13 @@ FUNC api_files_list
     SBM [lq + LQ.order], [lq + LQ.order + 8]
     SBL `, f."id" `
     SBM [lq + LQ.order], [lq + LQ.order + 8]
-    SBL ` LIMIT $5::bigint OFFSET $6::bigint`
+    SBL ` LIMIT $7::bigint OFFSET $8::bigint`
     lea rdi, [number]
     mov rsi, [lq + LQ.perpage]
     call fmt_u64
     lea rcx, [number]
     sub rax, rcx
-    DBP 4, rcx, rax
+    DBP 6, rcx, rax
     mov rax, [lq + LQ.page]
     dec rax
     imul rax, [lq + LQ.perpage]
@@ -606,12 +706,12 @@ FUNC api_files_list
     call fmt_u64
     lea rcx, [number2]
     sub rax, rcx
-    DBP 5, rcx, rax
+    DBP 7, rcx, rax
     cmp qword [rbx + SB.overflow], 0
     jne .internal
     mov rdi, [rbx + SB.ptr]
     mov rsi, [rbx + SB.len]
-    mov edx, 6
+    mov edx, 8
     call db_exec
     test rax, rax
     jnz .internal
@@ -620,6 +720,7 @@ FUNC api_files_list
     mov r14, rax
     mov rax, [lq + LQ.pattern + 8]
     imul rax, rax, 6
+    add rax, [lq + LQ.tags + 8]
     lea rdi, [r14 + rax + 512]
     call sb_new
     mov r12, rax                    ; the reply
@@ -638,7 +739,7 @@ FUNC api_files_list
     call list_where
     mov rdi, [rbx + SB.ptr]
     mov rsi, [rbx + SB.len]
-    mov edx, 4
+    mov edx, 6
     call db_text
     test rax, rax
     js .internal
@@ -666,6 +767,13 @@ FUNC api_files_list
     je .close
     SBL `,"search":{"field":"`
     SBM [lq + LQ.field], [lq + LQ.field + 8]
+    cmp qword [lq + LQ.tags], 0
+    je .by_text
+    SBL `","query":`
+    SBM [lq + LQ.tags], [lq + LQ.tags + 8]
+    SBL `}`
+    jmp .close
+.by_text:
     SBL `","query":"`
     mov rsi, [lq + LQ.query]
     mov rdx, [lq + LQ.query + 8]
@@ -961,6 +1069,9 @@ struc FP
     .pw_set    resq 1
     .password  resq 2         ; pointer 0: remove
     .name      resq 2
+    .tags      resq 2         ; a JSON array
+    .columns   resq 1         ; a column changes
+    .tx        resq 1         ; a transaction is open
     .id        resq 2
     .old       resq 2         ; the current stored name
     .hash      resb 128
@@ -1228,9 +1339,12 @@ FUNC api_file_patch
     FP_GET k_tags
     test rax, rax
     jz .load
-    mov edi, 9002                   ; tags arrive with folders
-    call api_error
-    jmp .out
+    mov rdi, rax
+    call string_list
+    test rax, rax
+    jz .schema
+    mov [rsp + FP.tags], rax
+    mov [rsp + FP.tags + 8], rdx
 
 .load:
     mov rdi, r12
@@ -1268,6 +1382,20 @@ FUNC api_file_patch
     lea rax, [rsp + FP.hash]
     mov [rsp + FP.password], rax
 .same_name:
+    cmp qword [rsp + FP.tags], 0
+    je .compare_name
+    DBP 0, [rsp + FP.tags], [rsp + FP.tags + 8]
+    DBP 1, [rsp + FP.id], [rsp + FP.id + 8]
+    DBP 2, [user + USER.id], [user + USER.id_len]
+    DBCALL db_exec, sql_bad_tags, 3
+    test rax, rax
+    jnz .internal
+    cmp qword [db_q + PGQ.nrows], 0
+    je .compare_name
+    mov edi, 1032
+    call api_error
+    jmp .out
+.compare_name:
     cmp qword [rsp + FP.name], 0
     je .anything
     mov rdi, [rsp + FP.name]
@@ -1286,10 +1414,22 @@ FUNC api_file_patch
     or rax, [rsp + FP.views_set]
     or rax, [rsp + FP.pw_set]
     or rax, [rsp + FP.name]
+    mov [rsp + FP.columns], rax
+    or rax, [rsp + FP.tags]
     jz .reply
 
     cmp qword [rsp + FP.name], 0
+    jne .rename
+    cmp qword [rsp + FP.tags], 0
     je .update
+    lea rdi, [sql_begin]
+    mov esi, sql_begin_len
+    call db_script
+    test rax, rax
+    jnz .internal
+    mov qword [rsp + FP.tx], 1
+    jmp .update
+.rename:
     ; a rename: the name must stay unique while the file moves
     lea rdi, [sql_begin]
     mov esi, sql_begin_len
@@ -1338,8 +1478,11 @@ FUNC api_file_patch
     je .taken
     test rax, rax
     js .undo_rename
+    mov qword [rsp + FP.tx], 1
 
 .update:
+    cmp qword [rsp + FP.columns], 0
+    je .retag
     DBP 0, [rsp + FP.id], [rsp + FP.id + 8]
     DBP 1, [rsp + FP.favorite], [rsp + FP.favorite + 8]
     DBP 2, [rsp + FP.original], [rsp + FP.original + 8]
@@ -1361,7 +1504,20 @@ FUNC api_file_patch
     DBCALL db_exec, sql_update, 10
     test rax, rax
     jnz .update_failed
-    cmp qword [rsp + FP.name], 0
+.retag:
+    cmp qword [rsp + FP.tags], 0
+    je .commit
+    DBP 0, [rsp + FP.id], [rsp + FP.id + 8]
+    DBCALL db_exec, sql_untag, 1
+    test rax, rax
+    jnz .update_failed
+    DBP 0, [rsp + FP.id], [rsp + FP.id + 8]
+    DBP 1, [rsp + FP.tags], [rsp + FP.tags + 8]
+    DBCALL db_exec, sql_tag, 2
+    test rax, rax
+    jnz .update_failed
+.commit:
+    cmp qword [rsp + FP.tx], 0
     je .saved
     lea rdi, [sql_commit]
     mov esi, sql_commit_len
@@ -1387,8 +1543,10 @@ FUNC api_file_patch
     jmp .out
 
 .update_failed:
-    cmp qword [rsp + FP.name], 0
+    cmp qword [rsp + FP.tx], 0
     je .internal
+    cmp qword [rsp + FP.name], 0
+    je .undo_internal
     mov rdi, [rsp + FP.name]        ; put the file back
     mov rsi, [rsp + FP.name + 8]
     mov rdx, [rsp + FP.old]
@@ -1429,6 +1587,7 @@ FUNC api_file_patch
     ret
 
 ; unlink_stored(name, len)
+global unlink_stored
 unlink_stored:
     sub rsp, 8
     call data_path
@@ -1511,6 +1670,47 @@ FUNC api_file_delete
     ret
 
 ; ------------------------------------------------------------------- bulk ---
+
+; string_list(node) -> rax = the array as JSON text, rdx = length
+;                  | 0 when it is not an array of strings
+string_list:
+    push rbx
+    push r12
+    push r13
+    cmp qword [rdi + JSON.type], J_ARRAY
+    jne .no
+    mov rbx, rdi
+    xor r12d, r12d                  ; room: every byte escaped
+    mov rcx, [rdi + JSON.child]
+.element:
+    test rcx, rcx
+    jz .write
+    cmp qword [rcx + JSON.type], J_STRING
+    jne .no
+    mov rax, [rcx + JSON.len]
+    imul rax, rax, 6
+    lea r12, [r12 + rax + 8]
+    mov rcx, [rcx + JSON.next]
+    jmp .element
+.write:
+    lea rdi, [r12 + 16]
+    call sb_new
+    mov r13, rax
+    mov rdi, rax
+    mov rsi, rbx
+    call json_write
+    cmp qword [r13 + SB.overflow], 0
+    jne .no
+    mov rax, [r13 + SB.ptr]
+    mov rdx, [r13 + SB.len]
+    jmp .out
+.no:
+    xor eax, eax
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
 
 ; id_list(object) -> rax = the "files" array as JSON text, rdx = length
 ;                  | 0 with the error replied
@@ -1662,6 +1862,8 @@ FUNC api_files_bulk_patch
     push rbx
     push r12
     push r13
+    push r14
+    push r15
     call auth_require
     test eax, eax
     jz .out
@@ -1674,6 +1876,15 @@ FUNC api_files_bulk_patch
     test rax, rax
     jz .out
     DBP 0, rax, rdx
+    mov r12, rax
+    mov r13, rdx
+    RATE 6, 2, 1, 1, .out
+    FP_GET k_folder
+    test rax, rax
+    jz .typed
+    cmp qword [rax + JSON.type], J_STRING
+    jne .schema
+.typed:
     FP_GET k_favorite
     test rax, rax
     jz .folder
@@ -1703,7 +1914,51 @@ FUNC api_files_bulk_patch
     FP_GET k_folder
     test rax, rax
     jz .no_action
-    mov edi, 9002                   ; folders are not implemented yet
+    cmp qword [rax + JSON.len], 0
+    je .no_action
+    mov rbx, rax
+    DBP 0, [rbx + JSON.ptr], [rbx + JSON.len]
+    DBP 1, [user + USER.id], [user + USER.id_len]
+    DBCALL db_exec, sql_own_folder, 2
+    test rax, rax
+    jnz .internal
+    mov rax, [db_q + PGQ.first]
+    test rax, rax
+    jz .no_folder
+    mov r14, [rax + ROW_CELLS]      ; its name
+    mov r15, [rax + ROW_CELLS + 8]
+    DBP 0, r12, r13
+    DBP 1, [rbx + JSON.ptr], [rbx + JSON.len]
+    DBP 2, [user + USER.id], [user + USER.id_len]
+    DBCALL db_exec, sql_bulk_move, 3
+    test rax, rax
+    jnz .internal
+    mov rbx, [db_q + PGQ.affected]
+    test rbx, rbx
+    jz .none_moved
+    imul rdi, r15, 6
+    add rdi, 64
+    call sb_new
+    mov r12, rax
+    mov rdi, rax
+    SBL `{"count":`
+    mov rsi, rbx
+    call sb_put_u64
+    SBL `,"name":"`
+    mov rsi, r14
+    mov rdx, r15
+    call json_escape
+    SBL `"}`
+    mov edi, 200
+    mov rsi, [r12 + SB.ptr]
+    mov rdx, [r12 + SB.len]
+    call reply_json
+    jmp .out
+.no_folder:
+    mov edi, 4001
+    jmp .error
+.none_moved:
+    mov edi, 4006
     jmp .error
 .no_action:
     mov edi, 1020
@@ -1719,6 +1974,8 @@ FUNC api_files_bulk_patch
 .internal:
     call api_internal
 .out:
+    pop r15
+    pop r14
     pop r13
     pop r12
     pop rbx
@@ -1744,6 +2001,7 @@ FUNC api_files_bulk_delete
     jz .out
     mov r14, rax
     mov r15, rdx
+    RATE 7, 2, 1, 1, .out
     xor r12d, r12d                  ; also from storage
     FP_GET k_disk
     test rax, rax

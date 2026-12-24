@@ -263,7 +263,8 @@ class Startup(unittest.TestCase):
             self.assertEqual(server.healthcheck(), passing)
             self.assertEqual(server.healthcheck(), passing)
             # a dropped connection is replaced without the client noticing
-            self.assertEqual(Postgres.psql("zipline", kill), "1")
+            # the worker's connection, and the scheduled tasks' one if they have connected
+            self.assertIn(Postgres.psql("zipline", kill), ("1", "2"))
             self.assertEqual(server.healthcheck(), passing)
 
             Postgres.psql("zipline", f"ALTER DATABASE {database} ALLOW_CONNECTIONS false")

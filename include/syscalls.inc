@@ -41,6 +41,7 @@
 %define SYS_clock_gettime   228
 %define SYS_exit_group      231
 %define SYS_getdents64     217
+%define SYS_statfs          137
 %define SYS_openat          257
 %define SYS_getrandom       318
 

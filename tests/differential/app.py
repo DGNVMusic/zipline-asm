@@ -25,6 +25,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "database"))
 from harness import IMAGE, SECRET, Postgres, docker, free_port  # noqa: E402
 
+sys.path.insert(0, HERE)
+from features import features  # noqa: E402
+from ratelimit import ratelimits  # noqa: E402
+
 BINARY = os.path.abspath(sys.argv[1])
 UPSTREAM = os.path.abspath(sys.argv[2])
 
@@ -36,8 +40,11 @@ SETTINGS = {
     "PWA_ENABLED": "true",
     "PWA_TITLE": "Compared",
     "RATELIMIT_ENABLED": "false",
+    "FEATURES_USER_REGISTRATION": "true",
     "FEATURES_THUMBNAILS_ENABLED": "false",    # its worker needs upstream's build output
-    "FEATURES_METRICS_ENABLED": "false",
+    "TASKS_DELETE_INTERVAL": "2s",
+    "TASKS_MAX_VIEWS_INTERVAL": "2s",
+    "TASKS_CLEAR_INVITES_INTERVAL": "2s",
 }
 HEADERS = (
     "content-type", "location", "content-disposition", "content-range", "accept-ranges",
@@ -81,7 +88,7 @@ class Side:
 
     def output(self):
         with open(self.log, errors="replace") as f:
-            return f.read()[-6000:]
+            return f.read()[-int(os.environ.get("SHOW_LOG") or 6000):]
 
     def close(self):
         if self.process.poll() is None:
@@ -123,6 +130,8 @@ def normalise(value, side, key=None):
     if isinstance(value, dict):
         # "dev" marks upstream's development mode, in which it runs here
         return {k: normalise(v, side, k) for k, v in value.items() if k != "dev"}
+    if key == "tampered":
+        return sorted(value)  # the order the variables were read in
     if isinstance(value, list):
         return [normalise(v, side, key) for v in value]
     if isinstance(value, str):
@@ -378,6 +387,7 @@ def scenario(d):
     d.check("delete again", "DELETE", one, headers=auth)
 
     file_management(d)
+    features(d, upload, remember)
 
     # sessions, tokens, logout
     d.check("sessions", "GET", "/api/user/sessions", headers=cookie, compare_body=False)
@@ -496,12 +506,27 @@ def main():
             d = Differential(*sides)
             try:
                 scenario(d)
+                if os.environ.get("SHOW_LOG"):
+                    errors = [line for line in sides[0].output().splitlines() if "ERROR" in line.upper()]
+                    print("\n".join(errors[:30]))
             except Exception:
                 time.sleep(1)  # whatever died has had time to say why
                 for side in sides:
                     print(f"--- {side.name} log (exit status {side.process.poll()})\n{side.output()}")
                 print("\n\n".join(d.failures))
                 raise
+
+            # again, on new databases, with the limits switched on
+            for side in sides:
+                side.close()
+            limited = os.path.join(directory, "limited")
+            os.mkdir(limited)
+            on = {"RATELIMIT_ENABLED": "true", "RATELIMIT_MAX": "10"}
+            sides = [Side("rewrite", limited, [BINARY], limited, {"ZIPLINE_WORKERS": "2", **on})]
+            sides.append(Side("upstream", limited, ["node", "--import", "tsx", "./src/server"], copy,
+                              {"NODE_ENV": "development", **on}))
+            d.sides = tuple(sides)
+            ratelimits(d)
         finally:
             for side in sides:
                 side.close()

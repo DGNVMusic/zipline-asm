@@ -52,7 +52,9 @@ peer_addr:    resb 16               ; struct sockaddr_in of the current client
 peer_len:     resq 1
 listen_fd:    resq 1
 master_pid:   resq 1
-slots:        resb MAX_WORKERS * SLOT_size
+slots:        resb (MAX_WORKERS + 1) * SLOT_size   ; and the tasks
+global task_entry
+task_entry:   resq 1                ; what the extra process runs, or 0
 worker_arena: resb ARENA_size
 
 section .text
@@ -154,14 +156,52 @@ worker_main:
     mov edi, 1
     SYSCALL SYS_exit_group
 
+; task_main(): never returns
+task_main:
+    mov edi, PR_SET_PDEATHSIG
+    mov esi, SIGKILL
+    xor edx, edx
+    xor r10d, r10d
+    xor r8d, r8d
+    SYSCALL SYS_prctl
+    SYSCALL SYS_getppid
+    cmp rax, [master_pid]
+    jne .quit
+    SET_ACTION SIGINT, act_default
+    SET_ACTION SIGTERM, act_default
+    CHANGE_MASK SIG_UNBLOCK
+    mov rdi, [listen_fd]
+    SYSCALL SYS_close
+    jmp [task_entry]
+.quit:
+    mov edi, 1
+    SYSCALL SYS_exit_group
+
+; slot_count() -> the workers, and one more when there are tasks
+slot_count:
+    mov rax, [cfg_workers]
+    cmp qword [task_entry], 0
+    je .out
+    inc rax
+.out:
+    ret
+
 ; spawn(slot_ptr)
 spawn:
     push rbx
     mov rbx, rdi
     SYSCALL SYS_fork
     test rax, rax
-    jz worker_main
     js .failed
+    jnz .parent
+    mov rax, [cfg_workers]
+    imul rax, rax, SLOT_size
+    lea rcx, [slots]
+    add rax, rcx
+    cmp rbx, rax
+    jne worker_main
+    jmp task_main
+.parent:
     mov [rbx + SLOT.pid], rax
     call time_mono_ms
     mov [rbx + SLOT.started], rax
@@ -185,7 +225,8 @@ fill_slots:
     push rbx
     push r12
     lea rbx, [slots]
-    mov r12, [cfg_workers]
+    call slot_count
+    mov r12, rax
 .slot:
     cmp qword [rbx + SLOT.pid], 0
     jne .next
@@ -219,7 +260,8 @@ reap:
     mov r12, rax                    ; pid
 
     lea rbx, [slots]
-    mov r13, [cfg_workers]
+    call slot_count
+    mov r13, rax
 .find:
     cmp [rbx + SLOT.pid], r12
     je .found
@@ -265,7 +307,8 @@ stop_workers:
     push rbx
     push r12
     lea rbx, [slots]
-    mov r12, [cfg_workers]
+    call slot_count
+    mov r12, rax
 .signal:
     mov rdi, [rbx + SLOT.pid]
     test rdi, rdi

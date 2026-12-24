@@ -37,6 +37,7 @@ REASON 413, "413 Payload Too Large"
 REASON 415, "415 Unsupported Media Type"
 REASON 416, "416 Range Not Satisfiable"
 REASON 431, "431 Request Header Fields Too Large"
+REASON 429, "429 Too Many Requests"
 REASON 500, "500 Internal Server Error"
 REASON 501, "501 Not Implemented"
 REASON 505, "505 HTTP Version Not Supported"
@@ -47,7 +48,7 @@ status_table:
     dq %1, r%1, r%1_len
 %endmacro
 %assign i 0
-%rep 17
+%rep 18
   %assign code 200
   %if i == 1
     %assign code 204
@@ -81,6 +82,8 @@ status_table:
     %assign code 501
   %elif i == 16
     %assign code 505
+  %elif i == 17
+    %assign code 429
   %endif
     STATUS code
   %assign i i + 1

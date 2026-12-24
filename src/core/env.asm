@@ -62,6 +62,16 @@ FUNC env_get
     xor edx, edx
     ret
 
+; env_mark() -> where the values read from files end, and env_release(mark) to
+; drop the ones read since: settings are read again after a change.
+FUNC env_mark
+    mov rax, [values_used]
+    ret
+
+FUNC env_release
+    mov [values_used], rdi
+    ret
+
 ; env_setting(name, len) -> as env_get
 ; NAME_FILE wins over NAME; its file is read and trimmed. An unreadable file
 ; counts as unset. len must not exceed NAME_MAX.

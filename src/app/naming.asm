@@ -54,7 +54,9 @@ animals_len equ $ - animals
 
 mimes_json: incbin "assets/mimes.json"
 mimes_json_len equ $ - mimes_json
+global code_json, code_json_end
 code_json: incbin "assets/code.json"
+code_json_end:
 code_json_len equ $ - code_json
 
 section .bss align=16
@@ -70,6 +72,8 @@ FUNC naming_init
     sub rsp, 8
     cmp qword [st_assume_mimetypes], 0
     je .out
+    cmp qword [code_root], 0        ; already parsed
+    jne .out
     lea rdi, [mime_arena]
     mov esi, 4 << 20
     call arena_init

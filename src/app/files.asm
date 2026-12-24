@@ -1162,6 +1162,18 @@ FUNC api_file_password
     je .schema
     cmp rax, -1
     je .schema
+    push rax
+    push rdx
+    mov edi, 5
+    mov esi, 2
+    mov edx, 1
+    xor ecx, ecx
+    call rate_check
+    mov ecx, eax
+    pop rdx
+    pop rax
+    test ecx, ecx
+    jz .out
     mov rcx, rdx
     mov rdx, rax
     mov rdi, r12

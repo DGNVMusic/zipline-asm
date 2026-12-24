@@ -25,7 +25,7 @@ LSTR p_api, "/api/"
 LSTR h_content_type, "content-type"
 LSTR mime_json, "application/json"
 
-; code, message (src/lib/api/errors.ts); only what is raised so far
+; code, message (src/lib/api/errors.ts)
 %macro ERR 2
     %strlen %%n %2
     dw %1, %%n
@@ -34,42 +34,129 @@ LSTR mime_json, "application/json"
 errors:
     ERR 1000, "Invalid request schema"
     ERR 1001, "Invalid upload options"
+    ERR 1002, "Invalid partial upload"
+    ERR 1003, "Partial upload token is invalid"
+    ERR 1004, "Partial upload was not detected"
+    ERR 1005, "Partial uploads only support one file field"
     ERR 1006, "File extension is not allowed"
+    ERR 1007, "Invalid characters in filename"
     ERR 1008, "Invalid characters in original filename"
     ERR 1009, "Invalid filename"
+    ERR 1010, "Unrecognized file mimetype"
+    ERR 1011, "File already in folder"
+    ERR 1012, "File not in folder"
+    ERR 1013, "File ID is required"
     ERR 1014, "File with this name already exists"
+    ERR 1015, "A folder cannot be its own parent"
+    ERR 1016, "Cannot move folder into one of its descendants"
+    ERR 1019, "Invalid action"
     ERR 1020, "Cannot PATCH without an action"
+    ERR 1021, "Cannot delete current session, use log out instead."
+    ERR 1022, "Invalid settings update"
+    ERR 1023, "Invalid setup, no settings found. Run the setup process again before exporting data."
+    ERR 1024, "Export is not completed"
+    ERR 1025, "No files to export"
+    ERR 1026, "No files found for the given request"
     ERR 1027, "No files were deleted."
     ERR 1028, "No files were updated."
-    ERR 1021, "Cannot delete current session, use log out instead."
+    ERR 1029, "No ID provided"
+    ERR 1030, "No providers to delete"
     ERR 1031, "Session not found in logged in sessions"
+    ERR 1032, "Invalid tag specified"
+    ERR 1033, "Cannot create tag with the same name"
+    ERR 1034, "Tag name already exists"
+    ERR 1035, "Invalid invite code"
+    ERR 1036, "Invites aren't enabled"
+    ERR 1037, "User registration is disabled"
     ERR 1038, "Username already exists"
+    ERR 1039, "Username is taken"
+    ERR 1040, "A user with this username already exists"
     ERR 1041, "Vanity already exists"
     ERR 1042, "Vanity already taken"
+    ERR 1043, "You can't delete your last OAuth provider without a password"
     ERR 1044, "Invalid username or password"
     ERR 1045, "Invalid code"
+    ERR 1046, "Missing WebAuthn challenge ID"
+    ERR 1047, "Missing WebAuthn payload"
+    ERR 1048, "Passkey registration timed out, try again later"
+    ERR 1049, "Error verifying passkey registration"
+    ERR 1050, "Could not verify passkey registration"
+    ERR 1051, "Error verifying passkey authentication"
+    ERR 1052, "Could not verify passkey authentication"
+    ERR 1053, "You don't have TOTP enabled"
+    ERR 1054, "TOTP is disabled"
     ERR 1055, "Password must be a string"
+    ERR 1056, "The 'maxBytes' value is required"
+    ERR 1057, "The 'maxFiles' value is required"
+    ERR 1058, "From date must be before to date"
+    ERR 1059, "From date must be in the past"
+    ERR 1060, "Passkey has legacy registration data and cannot be used"
     ERR 1061, "Invalid multipart/form-data request"
     ERR 1062, "No files in multipart/form-data request"
+    ERR 1063, "Already linked to this OAuth provider"
+    ERR 1064, "Invalid OAuth state parameter"
     ERR 1065, "Invalid MIME type"
     ERR 1066, "Current password is incorrect"
     ERR 1067, "Current password is required to set a new password"
     ERR 1068, "Couldn't find current password for this account"
+    ERR 1069, "TOTP is already enabled"
+    ERR 1070, "You don't own this passkey"
+    ERR 1073, "File request is closed"
+    ERR 1074, "File request limit exceeded"
+    ERR 1075, "File type is not accepted by this request"
     ERR 2000, "Invalid login session"
     ERR 2001, "Invalid token"
+    ERR 2002, "Not logged in"
+    ERR 2003, "OAuth provider is not configured (or misconfigured)"
+    ERR 2004, "Invalid login steps (cookie relying on token)"
+    ERR 3000, "Admin only"
+    ERR 3001, "Metrics are disabled"
+    ERR 3002, "Folder is not open"
+    ERR 3003, "Parent folder does not belong to you"
+    ERR 3004, "Password protected"
     ERR 3005, "Incorrect password"
+    ERR 3006, "Target folder not found"
+    ERR 3007, "You cannot assign this role"
+    ERR 3008, "You cannot create this role"
+    ERR 3009, "You cannot delete this user"
+    ERR 3010, "You cannot delete yourself"
     ERR 3011, "You do not own this folder"
     ERR 3012, "Shortening this URL would exceed your quota of X URLs"
     ERR 3013, "You don't have permission to delete the selected files"
     ERR 3014, "You don't have permission to modify the selected files"
+    ERR 3015, "Not super admin"
+    ERR 3016, "OAuth registration is disabled"
+    ERR 3017, "OAuth login is not allowed for this account"
     ERR 3018, "Invalid access token provided."
+    ERR 3019, "You cannot modify this user"
+    ERR 3020, "File requests are disabled"
     ERR 4000, "File not found"
     ERR 4001, "Folder not found"
+    ERR 4002, "Folder or file not found"
+    ERR 4003, "Folder or related records not found during deletion"
+    ERR 4004, "Invite not found"
+    ERR 4005, "Invite not found through ID or code"
+    ERR 4006, "No files were moved."
+    ERR 4007, "Parent folder not found"
+    ERR 4008, "Target folder not found"
+    ERR 4009, "User not found"
+    ERR 4010, "No settings table found"
+    ERR 4011, "Thumbnails task not found"
     ERR 4012, "File request not found"
+    ERR 5000, "File size exceeds the configured limit"
     ERR 5001, "File is too large"
     ERR 5002, "Storage quota exceeded"
+    ERR 6000, "Failed to delete invite"
+    ERR 6001, "Failed to check for updates"
     ERR 6002, "Failed to rename file in datasource"
     ERR 6003, "There was an error during a healthcheck"
+    ERR 6004, "Failed to fetch OAuth access token"
+    ERR 6005, "No access token in OAuth response"
+    ERR 6006, "No refresh token in OAuth response"
+    ERR 6007, "Failed to fetch OAuth user"
+    ERR 6008, "OAuth provider request failed"
+    ERR 6009, "Couldn't create user via OAuth profile"
+    ERR 6010, "The username is already taken by another account"
     ERR 9000, "Internal Server Error"      ; as upstream's catch-all handler
     ERR 9001, "Forbidden"
     ERR 9002, "Not found"
@@ -80,7 +167,9 @@ errors:
 %define OVERRIDES_MAX 16
 
 section .bss
-global req_arena, req_query, req_query_len, body_override
+global req_arena, req_query, req_query_len, body_override, status_override, error_extra
+error_extra:    resq 2          ; (pointer, length): the next error's "issues"
+status_override: resq 1        ; for the next error, instead of the code's own
 ; A dashboard form reuses the API handlers: these stand in for the request's
 ; JSON body and x-zipline-* headers.
 body_override:  resq 2          ; pointer 0: the request's own body
@@ -125,6 +214,8 @@ FUNC sb_new
 
 ; http_reset(): forget the last request's overrides
 FUNC http_reset
+    mov qword [status_override], 0
+    mov qword [error_extra], 0
     mov qword [body_override], 0
     mov qword [override_count], 0
     ret
@@ -412,8 +503,17 @@ FUNC api_error_msg
     jae .status_known
     mov r15d, 400
 .status_known:
+    cmp qword [status_override], 0
+    je .status_final
+    mov r15, [status_override]
+    mov qword [status_override], 0
+.status_final:
     imul rdi, r13, 6
     add rdi, 128
+    cmp qword [error_extra], 0
+    je .room
+    add rdi, [error_extra + 8]
+.room:
     call sb_new
     mov r14, rax
     mov rdi, rax
@@ -430,6 +530,12 @@ FUNC api_error_msg
     SBL `,"statusCode":`
     mov rsi, r15
     call sb_put_u64
+    cmp qword [error_extra], 0
+    je .closed
+    SBL `,"issues":`
+    SBM [error_extra], [error_extra + 8]
+    mov qword [error_extra], 0
+.closed:
     SBL "}"
     mov rdi, r15
     mov rsi, [r14 + SB.ptr]

@@ -1508,6 +1508,18 @@ FUNC api_url_password
     call trim
     test rdx, rdx
     jz .schema
+    push rax
+    push rdx
+    mov edi, 4
+    mov esi, 2
+    mov edx, 1
+    xor ecx, ecx
+    call rate_check
+    mov ecx, eax
+    pop rdx
+    pop rax
+    test ecx, ecx
+    jz .out
     mov rcx, rdx
     mov rdx, rax
     mov rdi, r12

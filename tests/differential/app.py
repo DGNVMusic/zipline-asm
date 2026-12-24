@@ -33,6 +33,8 @@ SETTINGS = {
     "FILES_DISABLED_EXTENSIONS": "exe",
     "FILES_DISABLED_TYPES": "application/x-bad",
     "FILES_REMOVE_GPS_METADATA": "false",
+    "PWA_ENABLED": "true",
+    "PWA_TITLE": "Compared",
     "RATELIMIT_ENABLED": "false",
     "FEATURES_THUMBNAILS_ENABLED": "false",    # its worker needs upstream's build output
     "FEATURES_METRICS_ENABLED": "false",
@@ -95,6 +97,9 @@ class Side:
             connection.request(method, path, body, headers or {})
             r = connection.getresponse()
             return r.status, {k.lower(): v for k, v in r.getheaders()}, r.read()
+        except (OSError, http.client.HTTPException) as error:
+            # still an OSError, which the wait for start-up expects
+            raise ConnectionError(f"{self.name} did not answer {method} {path}: {error!r}") from error
         finally:
             connection.close()
 
@@ -204,6 +209,7 @@ auth = {"authorization": lambda side: side.token}
 
 def scenario(d):
     credentials = {"username": USERNAME, "password": PASSWORD}
+    d.check("web app manifest", "GET", "/manifest.json")
     d.check("setup state", "GET", "/api/setup")
     d.check("setup without password", "POST", "/api/setup", json_body={"username": "x"}, compare_body=False)
     d.check("setup", "POST", "/api/setup", json_body=credentials, compare_body=False)
@@ -371,6 +377,8 @@ def scenario(d):
     d.check("delete", "DELETE", one, headers=auth)
     d.check("delete again", "DELETE", one, headers=auth)
 
+    file_management(d)
+
     # sessions, tokens, logout
     d.check("sessions", "GET", "/api/user/sessions", headers=cookie, compare_body=False)
     d.check("drop unknown session", "DELETE", "/api/user/sessions", json_body={"sessionId": "x"}, headers=cookie)
@@ -379,6 +387,92 @@ def scenario(d):
     d.check("logout", "GET", "/api/auth/logout", headers=cookie)
     d.check("after logout", "GET", "/api/user", headers=cookie)
     d.check("unknown API route", "GET", "/api/nothing")
+
+
+def file_management(d):
+    def get(label, path, **kwargs):
+        d.check(label, "GET", path, headers=auth, **kwargs)
+
+    # files uploaded together share a time, and their random ids would order them
+    for side in d.sides:
+        side.sql("""UPDATE "File" SET "createdAt" = "createdAt" + interval '1 millisecond' WHERE "name" = 'b.tar.gz'""")
+
+    get("files", "/api/user/files?page=1")
+    get("files, second page", "/api/user/files?page=2&perpage=3")
+    get("files, past the end", "/api/user/files?page=99")
+    get("largest file first", "/api/user/files?page=1&sortBy=size&order=desc&perpage=1")
+    get("files by name", "/api/user/files?page=1&sortBy=originalName&perpage=100", compare_body=False)
+    get("files, media only", "/api/user/files?page=1&filter=dashboard")
+    get("search by name", "/api/user/files?page=1&searchQuery=CHOSEN")
+    get("search by type", "/api/user/files?page=1&searchField=type&searchQuery=text%2F")
+    get("search for a wildcard", "/api/user/files?page=1&searchQuery=%25")
+    for query in ("", "page=0", "page=x", "page=1&perpage=101", "page=1&sortBy=password", "page=1&order=up",
+                  "page=1&favorite=1", "page=1&searchField=password", "page=1&filter=some"):
+        get(f"files?{query}", f"/api/user/files?{query}", compare_body=False)
+    get("recent", "/api/user/recent")
+    get("recent, one", "/api/user/recent?take=1")
+    get("recent, too many", "/api/user/recent?take=101", compare_body=False)
+    get("stats", "/api/user/stats")
+
+    note = lambda side: f"/api/user/files/{side.vars['note_id']}"
+    get("file by id", note)
+    get("file by name", lambda side: f"/api/user/files/{side.vars['note']}")
+    get("file that is not there", "/api/user/files/nothing")
+
+    def patch(label, body, path=note, **kwargs):
+        d.check(label, "PATCH", path, json_body=body, headers=auth, **kwargs)
+
+    patch("favorite", {"favorite": True})
+    get("favorites", "/api/user/files?page=1&favorite=true")
+    patch("limit views", {"maxViews": 7, "originalName": " first.txt ", "anonymous": True})
+    patch("unlimited views", {"maxViews": 0})
+    patch("change type", {"type": "Text/Markdown; x=1"})
+    patch("disabled type", {"type": "application/x-bad"})
+    patch("set a password", {"password": "pw"})
+    d.check("now locked", "GET", lambda side: f"/raw/{side.vars['note']}")
+    patch("remove the password", {"password": None})
+    d.check("open again", "GET", lambda side: f"/raw/{side.vars['note']}")
+    patch("rename onto another", lambda side: {"name": side.vars["pic"]})
+    patch("rename", {"name": "renamed.txt"})
+    d.check("the new name", "GET", "/raw/renamed.txt")
+    d.check("the old name", "GET", lambda side: f"/raw/{side.vars['note']}", not_found=True)
+    for label, body in (("empty name", {"name": "  "}), ("name with a slash", {"name": "a/b"}),
+                        ("reserved name", {"name": ".thumbnail.x"}), ("favorite as text", {"favorite": "yes"}),
+                        ("negative views", {"maxViews": -1}), ("empty type", {"type": ""})):
+        patch(label, body, compare_body=False)
+    patch("patch nothing", {})
+    patch("patch a missing file", {"favorite": True}, path="/api/user/files/nothing")
+
+    def bulk(label, method, body, **kwargs):
+        d.check(label, method, "/api/user/files/transaction", json_body=body, headers=auth, **kwargs)
+
+    both = lambda side: {"files": [side.vars["pic_id"], side.vars["named_id"]], "favorite": True}
+    bulk("bulk favorite", "PATCH", both)
+    bulk("bulk without an action", "PATCH", {"files": ["x"]})
+    bulk("bulk favorite nothing", "PATCH", {"files": ["x"], "favorite": True})
+    bulk("bulk, empty list", "PATCH", {"files": [], "favorite": True}, compare_body=False)
+    bulk("bulk delete nothing", "DELETE", {"files": ["x"]})
+    bulk("bulk delete", "DELETE", lambda side: {"files": [side.vars["pic_id"]], "delete_datasourceFiles": True})
+    d.check("deleted file", "GET", lambda side: f"/raw/{side.vars['pic']}", not_found=True)
+    d.check("delete one", "DELETE", note, headers=auth)
+    d.check("delete it again", "DELETE", note, headers=auth)
+    d.rows("file rows after management", """
+        SELECT count(*), sum("size"), count(*) FILTER (WHERE "favorite") FROM "File" """)
+
+    def me(label, body, **kwargs):
+        d.check(label, "PATCH", "/api/user", json_body=body, headers=auth, **kwargs)
+
+    me("username taken", {"username": USERNAME})
+    me("password without the current one", {"password": "another one"})
+    me("wrong current password", {"password": "another one", "currentPassword": "no"})
+    me("empty username", {"username": " "}, compare_body=False)
+    d.check("rename the user", "PATCH", "/api/user", json_body={"username": "renamed"}, headers=auth,
+            compare_body=False)
+    d.check("new password", "PATCH", "/api/user", json_body={"password": "another one", "currentPassword": PASSWORD},
+            headers=auth, compare_body=False)
+    d.check("login with the new password", "POST", "/api/auth/login",
+            json_body={"username": "renamed", "password": "another one"}, compare_body=False,
+            save=lambda side, h, raw: setattr(side, "cookie", h["set-cookie"].split(";")[0]))
 
 
 def main():
@@ -403,8 +497,9 @@ def main():
             try:
                 scenario(d)
             except Exception:
+                time.sleep(1)  # whatever died has had time to say why
                 for side in sides:
-                    print(f"--- {side.name} log\n{side.output()}")
+                    print(f"--- {side.name} log (exit status {side.process.poll()})\n{side.output()}")
                 print("\n\n".join(d.failures))
                 raise
         finally:

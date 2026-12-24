@@ -15,7 +15,8 @@ extern parse_duration, parse_iso_date, parse_size, random_below, random_chars
 extern make_cuid, time_now_ms, time_fmt_iso, fmt_u64
 extern sanitize_filename, get_extension, stem_len, normalize_mime, mime_guess
 extern format_name
-extern mp_open, mp_data, mp_next, mp_filename, mp_type, mp_is_file
+extern mp_open, mp_data, mp_next, mp_filename, mp_type, mp_is_file, mp_name
+extern mp_sink, http_override, write_all
 extern password_hash
 extern db_exec, db_text, db_script, db_q, db_params
 extern log_begin, log_msg, log_kv, log_kv_u64, log_end
@@ -30,6 +31,8 @@ extern st_default_domain
 %define MAX_INT32   0x7fffffff
 %define ATTEMPTS    1000
 %define DOMAIN_MAX  1024        ; a longer Host header is not one
+%define TEXT_MAX    (4 << 20)   ; a text typed into the dashboard
+%define FIELD_MAX   1024
 
 struc FILE
     .filename resq 2            ; as sent
@@ -101,6 +104,11 @@ LSTR m_in_use, "file with the same name already exists"
 LSTR m_invalid_name, "invalid file name"
 LSTR m_reserved, "file name uses a reserved prefix"
 LSTR m_bad_partial, "bad options, receieved: partial upload"
+LSTR p_option, "x-zipline-"
+LSTR f_text, "text"
+LSTR f_ext, "ext"
+LSTR v_txt, "txt"
+LSTR text_stem, "text."
 
 SQL sql_folder, `SELECT "userId" FROM "Folder" WHERE "id" = $1`
 SQL sql_quota, `SELECT "filesQuota"::text, "maxBytes", "maxFiles" FROM "UserQuota" WHERE "userId" = $1`
@@ -135,6 +143,9 @@ o_filename:  resq 2
 o_ext:       resq 2
 o_domain:    resq 2
 
+global upload_form
+upload_form: resq 1             ; 1: the dashboard's form, not an API client
+text_ext:    resq 2             ; the "ext" field of the text form
 files:       resq 1             ; FILE array
 file_count:  resq 1
 now_ms:      resq 1
@@ -209,6 +220,12 @@ bad_option:
 
 ; latin1(ptr, len) -> rax = UTF-8, rdx: Node reads header bytes as Latin-1
 latin1:
+    cmp qword [upload_form], 0
+    je .bytes
+    mov rax, rdi
+    mov rdx, rsi
+    ret
+.bytes:
     push rbx
     push r12
     push r13
@@ -935,6 +952,9 @@ receive_files:
     push r14
     push r15
     mov qword [file_count], 0
+    lea rax, [v_txt]
+    mov [text_ext], rax
+    mov qword [text_ext + 8], v_txt_len
     mov rdi, FILES_CAP * FILE_size
     call ralloc
     mov [files], rax
@@ -969,6 +989,14 @@ receive_files:
     ja .no_files                    ; each part's headers take request memory
     cmp qword [mp_is_file], 0
     jne .file
+    cmp qword [upload_form], 0
+    je .drop
+    call form_field
+    test eax, eax
+    jz .failed
+    cmp eax, 2
+    je .part                        ; consumed
+.drop:
     mov rdi, -1
     mov rsi, 1 << 20                ; an ordinary field: read and dropped
     call mp_data
@@ -976,6 +1004,12 @@ receive_files:
     js .invalid
     jmp .part
 .file:
+    ; a form's file input with nothing chosen still sends a part
+    cmp qword [upload_form], 0
+    je .chosen
+    cmp qword [mp_filename + 8], 0
+    je .drop
+.chosen:
     mov rbx, [file_count]
     cmp rbx, FILES_CAP
     jae .no_files
@@ -1048,6 +1082,204 @@ receive_files:
     pop rbx
     ret
 
+; starts(ptr, len) == the field name? -> ZF clear when it is
+%macro FIELD_IS 1
+    mov rdi, [mp_name]
+    mov rsi, [mp_name + 8]
+    lea rdx, [%1]
+    mov ecx, %1_len
+    call mem_eq
+    test eax, eax
+%endmacro
+
+; read_field(max) -> rax = the field's bytes, rdx = length | rax = 0 on failure
+read_field:
+    push rbx
+    push r12
+    sub rsp, 8
+    mov r12, rdi
+    add rdi, 16
+    call ralloc
+    mov rbx, rax
+    mov [mp_sink], rax
+    mov rdi, -2
+    mov rsi, r12
+    call mp_data
+    test rax, rax
+    js .bad
+    mov rdx, rax
+    mov rax, rbx
+    jmp .out
+.bad:
+    xor eax, eax
+.out:
+    add rsp, 8
+    pop r12
+    pop rbx
+    ret
+
+; form_field() -> 0 failed (replied) | 1 not one of ours, still unread | 2 read
+; Option fields act as the headers of their name; "text" becomes a file.
+form_field:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    cmp qword [mp_name], 0
+    je .other
+    FIELD_IS f_text
+    jnz .text
+    FIELD_IS f_ext
+    jnz .extension
+    cmp qword [mp_name + 8], p_option_len
+    jb .other
+    mov rdi, [mp_name]
+    mov esi, p_option_len
+    lea rdx, [p_option]
+    mov ecx, p_option_len
+    call mem_eq
+    test eax, eax
+    jz .other
+    mov edi, FIELD_MAX
+    call read_field
+    test rax, rax
+    jz .invalid
+    mov rdi, [mp_name]
+    mov rsi, [mp_name + 8]
+    mov rcx, rdx
+    mov rdx, rax
+    call http_override
+    jmp .read
+.extension:
+    mov edi, 16
+    call read_field
+    test rax, rax
+    jz .invalid
+    ; letters and digits only: it becomes part of a file name
+    test rdx, rdx
+    jz .read
+    xor ecx, ecx
+.letter:
+    cmp rcx, rdx
+    jae .keep_ext
+    movzx esi, byte [rax + rcx]
+    inc rcx
+    mov edi, esi
+    or edi, 32
+    sub edi, 'a'
+    cmp edi, 25
+    jbe .letter
+    sub esi, '0'
+    cmp esi, 9
+    jbe .letter
+    jmp .invalid
+.keep_ext:
+    mov [text_ext], rax
+    mov [text_ext + 8], rdx
+    jmp .read
+.text:
+    mov edi, TEXT_MAX
+    call read_field
+    test rax, rax
+    jz .invalid
+    test rdx, rdx
+    jz .read
+    ; browsers send CR LF for every line break
+    mov rbx, rax
+    xor ecx, ecx                    ; from
+    xor r12d, r12d                  ; to
+.byte:
+    cmp rcx, rdx
+    jae .stripped
+    mov al, [rbx + rcx]
+    inc rcx
+    cmp al, 13
+    jne .store
+    cmp rcx, rdx
+    jae .store
+    cmp byte [rbx + rcx], 10
+    je .byte
+.store:
+    mov [rbx + r12], al
+    inc r12
+    jmp .byte
+.stripped:
+    cmp r12, [st_max_file_size]
+    ja .too_large
+    mov r13, [file_count]
+    cmp r13, FILES_CAP
+    jae .invalid
+    FILE_AT r14, r13
+    mov rdi, r14
+    mov ecx, FILE_size / 8
+    xor eax, eax
+    rep stosq
+    mov rdi, [text_ext + 8]
+    add rdi, text_stem_len + 8
+    call ralloc
+    mov r15, rax
+    mov rdi, rax
+    lea rsi, [text_stem]
+    mov edx, text_stem_len
+    call mem_copy
+    mov rdi, rax
+    mov rsi, [text_ext]
+    mov rdx, [text_ext + 8]
+    call mem_copy
+    sub rax, r15
+    mov [r14 + FILE.filename], r15
+    mov [r14 + FILE.filename + 8], rax
+    lea rax, [text_plain]
+    mov [r14 + FILE.declared], rax
+    mov qword [r14 + FILE.declared + 8], text_plain_len
+    mov [r14 + FILE.size], r12
+    call temp_path
+    mov [r14 + FILE.tmp], rax
+    mov rsi, rax
+    mov edi, AT_FDCWD
+    mov edx, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC
+    mov r10d, 0o644
+    SYSCALL SYS_openat
+    test rax, rax
+    js .internal
+    mov r15, rax
+    inc qword [file_count]
+    mov rdi, rax
+    mov rsi, rbx
+    mov rdx, r12
+    call write_all
+    mov rbx, rax
+    mov rdi, r15
+    SYSCALL SYS_close
+    test rbx, rbx
+    js .internal
+.read:
+    mov eax, 2
+    jmp .out
+.other:
+    mov eax, 1
+    jmp .out
+.too_large:
+    mov rdi, [file_count]
+    call too_large
+    jmp .failed
+.invalid:
+    mov edi, 1061
+    call api_error
+    jmp .failed
+.internal:
+    call api_internal
+.failed:
+    xor eax, eax
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 ; same_extension(r12, r13 = one, rdi, rsi = other): both without the leading
 ; dot, case ignored -> eax = 1 | 0
 same_extension:
@@ -1082,7 +1314,7 @@ same_extension:
     ret
 
 ; disabled_type(mime, len) -> eax = 1 when the type is on the disabled list
-disabled_type:
+FUNC disabled_type
     push rbx
     push r12
     push r13
@@ -2158,6 +2390,8 @@ upload_run:
     jz .out
     call time_now_ms
     mov [now_ms], rax
+    cmp qword [upload_form], 0
+    jne .receive                    ; the options arrive with the form
     call parse_options
     test eax, eax
     jz .out
@@ -2180,6 +2414,12 @@ upload_run:
     call receive_files
     test eax, eax
     jz .out
+    cmp qword [upload_form], 0
+    je .received
+    call parse_options
+    test eax, eax
+    jz .out
+.received:
     xor edi, edi
     call check_quota
     test eax, eax

@@ -1,0 +1,39 @@
+{{>head}}
+{{#file}}<h1>{{name}}</h1>
+<section class="card preview">
+{{#image}}<img alt="{{name}}" src="/api/user/files/{{id}}/raw{{#token}}?token={{token|url}}{{/token}}">{{/image}}
+{{#video}}<video controls preload="metadata" src="/api/user/files/{{id}}/raw{{#token}}?token={{token|url}}{{/token}}"></video>{{/video}}
+{{#audio}}<audio controls preload="metadata" src="/api/user/files/{{id}}/raw{{#token}}?token={{token|url}}{{/token}}"></audio>{{/audio}}
+<div class="row">
+<a class="button" href="/view/{{name|url}}" target="_blank" rel="noopener">{{%file:actions.viewInNewTab}}</a>
+<a class="button" href="/api/user/files/{{id}}/raw?download=true{{#token}}&amp;token={{token|url}}{{/token}}">{{%file:actions.download}}</a>
+<button type="button" data-copy="{{files_route}}/{{name|url}}">{{%file:actions.copyLink}}</button>
+<button type="button" data-copy="/raw/{{name|url}}">{{%file:actions.copyRawLink}}</button>
+<form method="post" action="/dashboard/files/{{id}}/favorite">{{#favorite}}<input type="hidden" name="favorite" value="false"><button>★ {{%file:actions.unfavorite}}</button>{{/favorite}}{{^favorite}}<input type="hidden" name="favorite" value="true"><button>☆ {{%file:actions.favorite}}</button>{{/favorite}}</form>
+<form method="post" action="/dashboard/files/{{id}}/delete" data-confirm="{{%file:delete.message}}"><button class="danger">{{%file:actions.delete}}</button></form>
+</div>
+</section>
+<section class="card">
+<table>
+<tr><th>{{%file:stats.type}}</th><td>{{type}}</td></tr>
+<tr><th>{{%file:stats.size}}</th><td>{{size|bytes}}</td></tr>
+<tr><th>{{%file:stats.createdAt}}</th><td>{{createdAt|date}}</td></tr>
+<tr><th>{{%file:stats.updatedAt}}</th><td>{{updatedAt|date}}</td></tr>
+{{#deletesAt}}<tr><th>{{%file:stats.deletesAt}}</th><td>{{deletesAt|date}}</td></tr>{{/deletesAt}}
+<tr><th>{{%file:stats.views}}</th><td>{{views}}{{#maxViews}} / {{maxViews}}{{/maxViews}}</td></tr>
+{{#originalName}}<tr><th>{{%file:stats.originalName}}</th><td>{{originalName}}</td></tr>{{/originalName}}
+</table>
+</section>
+<form class="card" method="post" action="/dashboard/files/{{id}}">
+<h2>{{%file:actions.editDetails}}</h2>
+<div class="fields">
+<label>{{%file:edit.name.label}}<input name="name" value="{{name}}" required></label>
+<label>{{%file:edit.originalName.label}}<input name="originalName" value="{{originalName}}"></label>
+<label>{{%file:edit.type.label}}<input name="type" value="{{type}}" required></label>
+<label>{{%file:edit.maxViews.label}}<input type="number" min="0" name="maxViews" value="{{maxViews}}" placeholder="{{%file:edit.maxViews.placeholder}}"></label>
+<label>{{%file:edit.password.label}}<input type="password" name="password" autocomplete="new-password"><small>{{%file:edit.password.description}}</small></label>
+</div>
+{{#protected}}<label class="check"><input type="checkbox" name="removePassword" value="true">{{%file:edit.removePassword}}</label>{{/protected}}
+<button class="primary">{{%file:edit.save}}</button>
+</form>{{/file}}
+{{>foot}}

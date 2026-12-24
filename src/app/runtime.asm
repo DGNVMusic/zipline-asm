@@ -70,6 +70,16 @@ NUM robots, 1
 NUM healthcheck, 1
 NUM delete_max_views, 1
 NUM max_file_size, 100 << 20
+NUM pwa_enabled, 0
+STR website_title, "Zipline"
+STR theme_default, "system"
+STR theme_dark, "builtin:dark_gray"
+STR theme_light, "builtin:light_gray"
+STR pwa_title, "Zipline"
+STR pwa_short_name, "Zipline"
+STR pwa_description, "Zipline"
+STR pwa_theme_color, "#000000"
+STR pwa_background_color, "#000000"
 STR files_route, "/u"
 STR urls_route, "/go"
 STR default_format, "random"
@@ -112,6 +122,16 @@ table:
     SET "featuresRobotsTxt", "FEATURES_ROBOTS_TXT", T_BOOL, st_robots
     SET "featuresHealthcheck", "FEATURES_HEALTHCHECK", T_BOOL, st_healthcheck
     SET "featuresDeleteOnMaxViews", "FEATURES_DELETE_ON_MAX_VIEWS", T_BOOL, st_delete_max_views
+    SET "websiteTitle", "WEBSITE_TITLE", T_STR, st_website_title
+    SET "websiteThemeDefault", "WEBSITE_THEME_DEFAULT", T_STR, st_theme_default
+    SET "websiteThemeDark", "WEBSITE_THEME_DARK", T_STR, st_theme_dark
+    SET "websiteThemeLight", "WEBSITE_THEME_LIGHT", T_STR, st_theme_light
+    SET "pwaEnabled", "PWA_ENABLED", T_BOOL, st_pwa_enabled
+    SET "pwaTitle", "PWA_TITLE", T_STR, st_pwa_title
+    SET "pwaShortName", "PWA_SHORT_NAME", T_STR, st_pwa_short_name
+    SET "pwaDescription", "PWA_DESCRIPTION", T_STR, st_pwa_description
+    SET "pwaThemeColor", "PWA_THEME_COLOR", T_STR, st_pwa_theme_color
+    SET "pwaBackgroundColor", "PWA_BACKGROUND_COLOR", T_STR, st_pwa_background_color
 table_end:
 
 section .rodata

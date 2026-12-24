@@ -609,7 +609,8 @@ class SharedRoot(Base):
         self.check(self.app.get("/link"), 302)
         r = self.app.upload(("a.bin", "text/plain", b"x"), headers={"x-zipline-filename": "link"})
         self.check(r, 400)  # as "link.bin" would answer to /link, the short URL
-        self.check(self.app.get("/dashboard"), 404)
+        # the server's own pages come before the files and URLs that share "/"
+        self.assertEqual(self.check(self.app.get("/dashboard"), 303).headers["location"], "/auth/login")
         self.check(self.app.get("/robots.txt"), 200)
 
 

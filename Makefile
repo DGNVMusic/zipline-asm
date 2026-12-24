@@ -9,8 +9,10 @@ TEST_OBJ  := $(patsubst %.asm,build/%.o,$(sort $(wildcard tests/unit/*.asm)))
 LIB_OBJ   := $(filter-out build/src/start.o,$(OBJ))
 # The TypeScript original, whose node_modules the differential test borrows.
 UPSTREAM  ?= ../zipline
+# A python that can import playwright, for the browser tests.
+PYTHON    ?= python3
 
-.PHONY: all test unit purity integration differential database clean
+.PHONY: all test unit purity integration differential database browser clean
 
 all: build/zipline
 
@@ -23,13 +25,17 @@ build/unit-tests: $(TEST_OBJ) $(LIB_OBJ)
 build/cryptool build/dbtool: build/%: build/tests/tool/%.o $(LIB_OBJ)
 	$(LD) $(LDFLAGS) -o $@ $^
 
+build/src/web/i18n.o: $(wildcard assets/locales/*/*.json)
+build/src/web/theme.o: $(wildcard assets/themes/*.json)
+build/src/web/template.o: $(wildcard src/web/templates/*.html)
+build/src/web/static.o: $(wildcard src/web/static/* assets/public/*)
 build/src/db/migrations.o: $(wildcard assets/drizzle/*/migration.sql assets/sql/*.sql)
 
 build/%.o: %.asm $(INCLUDES)
 	@mkdir -p $(@D)
 	$(NASM) $(NASMFLAGS) -o $@ $<
 
-test: unit purity integration differential database
+test: unit purity integration differential database browser
 
 unit: build/unit-tests
 	build/unit-tests
@@ -56,6 +62,10 @@ differential: build/zipline build/cryptool build/dbtool
 database: build/zipline build/dbtool
 	python3 -I tests/database/test_database.py build/zipline build/dbtool $(abspath $(UPSTREAM))
 	python3 -I tests/database/test_app.py build/zipline
+	python3 -I tests/database/test_pages.py build/zipline
+
+browser: build/zipline
+	$(PYTHON) -I tests/browser/test_browser.py build/zipline
 
 clean:
 	rm -rf build

@@ -1,0 +1,13 @@
+{{>head}}
+{{#url}}<form class="card" method="post" action="/dashboard/urls/{{id}}">
+<div class="fields">
+<label>{{%urls:edit.destination.label}}<input type="url" name="destination" required value="{{destination}}"></label>
+<label>{{%urls:edit.vanity.label}}<input name="vanity" value="{{vanity}}" placeholder="{{%urls:edit.vanity.placeholder}}"></label>
+<label>{{%urls:edit.maxViews.label}}<input type="number" min="0" name="maxViews" value="{{maxViews}}" placeholder="{{%urls:edit.maxViews.placeholder}}"></label>
+<label>{{%urls:edit.password.label}}<input type="password" name="password" autocomplete="new-password"><small>{{%urls:edit.password.description}}</small></label>
+</div>
+<label class="check"><input type="checkbox" name="enabled" value="true"{{#enabled}} checked{{/enabled}}>{{%urls:edit.enabled.label}}</label>
+<label class="check"><input type="checkbox" name="removePassword" value="true">{{%urls:edit.password.remove}}</label>
+<button class="primary">{{%urls:edit.save}}</button>
+</form>{{/url}}
+{{>foot}}

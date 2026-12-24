@@ -1,0 +1,10 @@
+{{>head}}
+<h1>{{%upload:modal.title}}</h1>
+<section class="card">
+<table>{{#files}}
+<tr><td><a href="{{url}}" target="_blank" rel="noopener">{{url}}</a><br><a class="muted" href="/dashboard/files/{{id}}">{{name}}</a></td>
+<td><button type="button" data-copy="{{url}}" data-raw="1">{{%common:actions.copy}}</button></td></tr>{{/files}}
+</table>
+<p class="row"><a class="button primary" href="/dashboard/files">{{%upload:actions.goToFiles}}</a></p>
+</section>
+{{>foot}}

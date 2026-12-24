@@ -4,6 +4,7 @@
 ;   mp_data(-1, max)             to skip the preamble, then repeatedly
 ;   mp_next()                    1: a part's headers are read, 0: no more
 ;   mp_data(fd or -1, max)       its bytes, up to the next delimiter
+;   mp_data(-2, max)             the same, into mp_sink (max bytes of room)
 
 %include "macros.inc"
 %include "structs.inc"
@@ -24,13 +25,16 @@ LSTR k_boundary, "boundary"
 LSTR h_disposition, "content-disposition"
 LSTR h_type, "content-type"
 LSTR v_form_data, "form-data"
+LSTR k_name_param, "name"
 LSTR k_filename, "filename"
 LSTR k_filename_star, "filename*"
 LSTR default_type, "text/plain"
 LSTR octet_stream, "application/octet-stream"
 
 section .bss align=16
-global mp_filename, mp_type, mp_is_file
+global mp_filename, mp_type, mp_is_file, mp_name, mp_sink
+mp_sink:     resq 1             ; where mp_data(-2, max) puts the bytes
+mp_name:     resq 2             ; the field's name, pointer 0 when it has none
 mp_filename: resq 2             ; pointer 0: the part has no filename
 mp_type:     resq 2             ; the part's Content-Type value
 mp_is_file:  resq 1
@@ -328,7 +332,8 @@ search:
     xor edx, edx
     ret
 
-section .rodata align=16
+section .rodata
+align 16
 cr16: times 16 db 13
 section .text
 
@@ -351,10 +356,21 @@ FUNC mp_data
     add r14, rbx
     cmp r14, r13
     ja .too_big
-    cmp r12, 0
-    jl .consumed
     test rbx, rbx
     jz .consumed
+    cmp r12, -2
+    jne .to_fd
+    mov rdi, [mp_sink]
+    add rdi, r14
+    sub rdi, rbx
+    lea rsi, [buf]
+    add rsi, [pos]
+    mov rdx, rbx
+    call mem_copy
+    jmp .consumed
+.to_fd:
+    cmp r12, 0
+    jl .consumed
     mov rdi, r12
     lea rsi, [buf]
     add rsi, [pos]
@@ -525,6 +541,21 @@ disposition:
     mov rsi, rcx
     push rcx
     push rcx
+    lea rdx, [k_name_param]
+    mov ecx, k_name_param_len
+    call mem_eq_nocase
+    pop rcx
+    pop rcx
+    test eax, eax
+    jz .filename
+    mov [mp_name], r14
+    mov [mp_name + 8], r15
+    jmp .param
+.filename:
+    mov rdi, rbx
+    mov rsi, rcx
+    push rcx
+    push rcx
     lea rdx, [k_filename]
     mov ecx, k_filename_len
     call mem_eq_nocase
@@ -609,6 +640,8 @@ FUNC mp_next
     push r15
     mov qword [mp_filename], 0
     mov qword [mp_filename + 8], 0
+    mov qword [mp_name], 0
+    mov qword [mp_name + 8], 0
     lea rax, [default_type]
     mov [mp_type], rax
     mov qword [mp_type + 8], default_type_len

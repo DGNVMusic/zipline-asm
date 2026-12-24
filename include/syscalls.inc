@@ -40,6 +40,7 @@
 %define SYS_prctl           157
 %define SYS_clock_gettime   228
 %define SYS_exit_group      231
+%define SYS_getdents64     217
 %define SYS_openat          257
 %define SYS_getrandom       318
 
@@ -75,6 +76,7 @@
 %define S_IFMT        0xf000
 %define S_IFREG       0x8000
 %define O_CLOEXEC     0x80000
+%define O_DIRECTORY   0x10000
 
 %define PROT_NONE     0
 %define PROT_READ     1

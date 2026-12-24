@@ -1,0 +1,30 @@
+{{>head}}
+<h1>{{%dashboard:welcome}}</h1>
+{{#stats}}<p>{{%dashboard:filesUploaded}}</p>{{/stats}}
+<section class="card">
+<h2>{{%dashboard:recents.title}}</h2>
+<p><a href="/dashboard/files">{{%dashboard:recents.viewAll}}</a></p>
+{{?recent}}<div class="grid">{{#recent}}
+<article class="file"><a class="thumb" href="/dashboard/files/{{id}}">{{#image}}<img loading="lazy" alt="" src="/api/user/files/{{id}}/raw{{#token}}?token={{token|url}}{{/token}}">{{/image}}{{^image}}{{type}}{{/image}}</a>
+<div class="meta"><div><a class="name" href="/dashboard/files/{{id}}">{{name}}</a><span class="muted">{{size|bytes}} · {{createdAt|date}}</span></div></div></article>{{/recent}}
+</div>{{/recent}}
+{{^recent}}<p class="muted">{{%dashboard:recents.empty}}</p>{{/recent}}
+</section>
+<h2>{{%dashboard:stats.title}}</h2>
+<p class="muted">{{%dashboard:stats.description}}</p>
+{{#stats}}<div class="stats">
+<div class="card">{{%dashboard:stats.filesUploaded}}<b>{{filesUploaded}}</b></div>
+<div class="card">{{%dashboard:stats.favoriteFiles}}<b>{{favoriteFiles}}</b></div>
+<div class="card">{{%dashboard:stats.storageUsed}}<b>{{storageUsed|bytes}}</b></div>
+<div class="card">{{%dashboard:stats.avgStorageUsed}}<b>{{avgStorageUsed|bytes}}</b></div>
+<div class="card">{{%dashboard:stats.fileViews}}<b>{{views}}</b></div>
+<div class="card">{{%dashboard:stats.linksCreated}}<b>{{urlsCreated}}</b></div>
+<div class="card">{{%dashboard:stats.linkViews}}<b>{{urlViews}}</b></div>
+</div>{{/stats}}
+{{?types}}<section class="card">
+<h2>{{%dashboard:fileTypes.title}}</h2>
+<table><tr><th>{{%dashboard:fileTypes.columns.type}}</th><th>{{%dashboard:fileTypes.columns.count}}</th></tr>
+{{#types}}<tr><td>{{type}}</td><td>{{count}}</td></tr>{{/types}}
+</table>
+</section>{{/types}}
+{{>foot}}

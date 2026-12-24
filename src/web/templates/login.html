@@ -1,0 +1,12 @@
+{{>head}}
+<h1>{{site}}</h1>
+<form class="card" method="post" action="/auth/login">
+<label>{{%settings:user.form.username.label}}
+<input name="username" autocomplete="username" required value="{{typed}}"{{^totp}} autofocus{{/totp}}></label>
+<label>{{%settings:user.form.password.label}}
+<input type="password" name="password" autocomplete="current-password" required></label>
+{{#totp}}<label>{{%auth:totp.title}}
+<input name="code" inputmode="numeric" autocomplete="one-time-code" required autofocus></label>
+{{/totp}}<button class="primary">{{%auth:login.submit}}</button>
+</form>
+{{>foot}}

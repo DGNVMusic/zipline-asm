@@ -4,7 +4,7 @@
 
 extern env_init, env_setting, log_init, config_load, server_run
 extern db_settings, db_migrate, cfg_db, runtime_load, naming_init, files_init
-extern st_datasource_dir, st_temp_dir
+extern st_datasource_dir, st_temp_dir, i18n_init, theme_init
 extern log_begin, log_msg, log_kv, log_end
 
 section .rodata
@@ -171,6 +171,12 @@ _start:
     js .failed
     call naming_init
     call files_init
+    test rax, rax
+    js .no_memory
+    call i18n_init
+    test rax, rax
+    js .no_memory
+    call theme_init
     test rax, rax
     js .no_memory
     call server_run

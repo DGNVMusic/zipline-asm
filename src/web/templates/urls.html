@@ -1,0 +1,27 @@
+{{>head}}
+<h1>{{%urls:title}}</h1>
+<form class="card" method="post" action="/dashboard/urls">
+<h2>{{%urls:create.title}}</h2>
+<div class="fields">
+<label>{{%urls:create.url.label}}<input type="url" name="destination" required value="{{typed}}"></label>
+<label>{{%urls:create.vanity.label}}<input name="vanity"><small>{{%urls:create.vanity.description}}</small></label>
+<label>{{%urls:create.maxViews.label}}<input type="number" min="0" name="maxViews"><small>{{%urls:create.maxViews.description}}</small></label>
+<label>{{%urls:create.password.label}}<input type="password" name="password" autocomplete="new-password"><small>{{%urls:create.password.description}}</small></label>
+</div>
+<button class="primary">{{%common:actions.create}}</button>
+</form>
+<section class="card">
+{{?urls}}<table>
+<tr><th>{{%urls:table.columns.code}}</th><th>{{%urls:table.columns.destination}}</th><th>{{%urls:table.columns.views}}</th><th>{{%urls:table.columns.created}}</th><th>{{%urls:table.columns.actions}}</th></tr>
+{{#urls}}<tr>
+<td><a href="{{path}}" target="_blank" rel="noopener">{{path}}</a>{{^enabled}} <span class="muted">⏸</span>{{/enabled}}</td>
+<td>{{#web}}<a href="{{destination}}" rel="noopener noreferrer" target="_blank">{{destination}}</a>{{/web}}{{^web}}{{destination}}{{/web}}</td>
+<td>{{views}}{{#maxViews}} / {{maxViews}}{{/maxViews}}</td>
+<td>{{createdAt|date}}</td>
+<td><div class="row"><button type="button" data-copy="{{path}}">{{%common:actions.copy}}</button><a class="button" href="/dashboard/urls/{{id}}">{{%common:actions.edit}}</a>
+<form method="post" action="/dashboard/urls/{{id}}/delete" data-confirm="{{%urls:table.delete}}?"><button class="danger">{{%common:actions.delete}}</button></form></div></td>
+</tr>{{/urls}}
+</table>{{/urls}}
+{{^urls}}<p class="muted">{{%urls:empty.title}}</p>{{/urls}}
+</section>
+{{>foot}}

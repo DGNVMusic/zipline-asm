@@ -82,6 +82,8 @@ SQL sql_password, `SELECT "id", "name", "password" FROM "File" WHERE "id" = $1 O
 
 section .bss align=8
 view_cache: resq 1              ; VIEW_SLOTS x { hash, time }, shared by workers
+global serve_owner
+serve_owner: resq 1             ; 1: the owner's preview, which is not a view
 row:        resq 1
 
 section .text
@@ -747,6 +749,8 @@ FUNC raw_serve
     mov qword [rsp + SERVE.ranged], 1
 
 .limits:
+    cmp qword [serve_owner], 0
+    jne .headers
     mov rax, rbx
     CELL rdi, rsi, F_MAXVIEWS
     xor ebp, ebp                    ; 1: the file has a view limit

@@ -11,6 +11,13 @@ extern request, response
 extern req_arena, req_query, req_query_len, ralloc, sb_new
 extern reply_json, reply_text, reply_redirect, not_found, api_error, api_internal
 extern sb_put, pct_decode, pct_encode, mem_eq
+extern http_reset
+extern page_login, page_setup, page_logout, page_home, page_files, page_files_bulk
+extern page_file, page_file_delete, page_file_favorite, page_upload_file
+extern page_upload_text, page_urls, page_url, page_url_delete, page_settings
+extern page_settings_profile, page_settings_token, page_settings_sessions
+extern page_settings_appearance, page_uploader
+extern st_css, st_js, st_theme_css, st_manifest, st_icon
 extern db_ping, db_arena_ready, db_exec, db_q, db_params, cfg_db_enabled
 extern st_healthcheck, st_robots, st_files_route, st_urls_route
 extern api_setup_get, api_setup_post, api_login, api_logout, api_user_get
@@ -19,6 +26,8 @@ extern api_upload, api_file_password
 extern api_urls_create, api_urls_list, api_url_get, api_url_patch, api_url_delete
 extern api_url_password, urls_route
 extern raw_serve, files_route, view_file, view_url
+extern api_files_list, api_recent, api_stats, api_file_get, api_file_patch
+extern api_file_raw, api_file_delete, api_files_bulk_patch, api_files_bulk_delete, api_user_patch
 
 %define M_GET    1
 %define M_POST   2
@@ -59,6 +68,16 @@ table:
     ROUTE M_POST,   "/api/auth/login",             api_login
     ROUTE M_GET,    "/api/auth/logout",            api_logout
     ROUTE M_GET,    "/api/user",                   api_user_get
+    ROUTE M_PATCH,  "/api/user",                   api_user_patch
+    ROUTE M_GET,    "/api/user/recent",            api_recent
+    ROUTE M_GET,    "/api/user/stats",             api_stats
+    ROUTE M_GET,    "/api/user/files",             api_files_list
+    ROUTE M_PATCH,  "/api/user/files/transaction", api_files_bulk_patch
+    ROUTE M_DELETE, "/api/user/files/transaction", api_files_bulk_delete
+    ROUTE M_GET,    "/api/user/files/:",           api_file_get
+    ROUTE M_GET,    "/api/user/files/:/raw",       api_file_raw
+    ROUTE M_PATCH,  "/api/user/files/:",           api_file_patch
+    ROUTE M_DELETE, "/api/user/files/:",           api_file_delete
     ROUTE M_GET,    "/api/user/token",             api_token_get
     ROUTE M_PATCH,  "/api/user/token",             api_token_patch
     ROUTE M_GET,    "/api/user/sessions",          api_sessions_get
@@ -71,6 +90,36 @@ table:
     ROUTE M_DELETE, "/api/user/urls/:",            api_url_delete
     ROUTE M_POST,   "/api/user/urls/:/password",   api_url_password
     ROUTE M_POST,   "/api/user/files/:/password",  api_file_password
+    ROUTE M_GET | M_POST, "/auth/login",           page_login
+    ROUTE M_GET | M_POST, "/auth/setup",           page_setup
+    ROUTE M_POST,   "/auth/logout",                page_logout
+    ROUTE M_GET,    "/dashboard",                  page_home
+    ROUTE M_GET,    "/dashboard/files",            page_files
+    ROUTE M_POST,   "/dashboard/files/bulk",       page_files_bulk
+    ROUTE M_GET | M_POST, "/dashboard/files/:",    page_file
+    ROUTE M_POST,   "/dashboard/files/:/delete",   page_file_delete
+    ROUTE M_POST,   "/dashboard/files/:/favorite", page_file_favorite
+    ROUTE M_GET | M_POST, "/dashboard/upload/file", page_upload_file
+    ROUTE M_GET | M_POST, "/dashboard/upload/text", page_upload_text
+    ROUTE M_GET | M_POST, "/dashboard/urls",       page_urls
+    ROUTE M_GET | M_POST, "/dashboard/urls/:",     page_url
+    ROUTE M_POST,   "/dashboard/urls/:/delete",    page_url_delete
+    ROUTE M_GET,    "/dashboard/settings",         page_settings
+    ROUTE M_POST,   "/dashboard/settings/profile", page_settings_profile
+    ROUTE M_POST,   "/dashboard/settings/token",   page_settings_token
+    ROUTE M_POST,   "/dashboard/settings/sessions", page_settings_sessions
+    ROUTE M_POST,   "/dashboard/settings/appearance", page_settings_appearance
+    ROUTE M_GET,    "/dashboard/settings/uploader", page_uploader
+    ROUTE M_GET,    "/assets/app.css",             st_css
+    ROUTE M_GET,    "/assets/app.js",              st_js
+    ROUTE M_GET,    "/assets/theme.css",           st_theme_css
+    ROUTE M_GET,    "/manifest.json",              st_manifest
+    ROUTE M_GET,    "/favicon.ico",                st_icon
+    ROUTE M_GET,    "/favicon-16x16.png",          st_icon
+    ROUTE M_GET,    "/favicon-32x32.png",          st_icon
+    ROUTE M_GET,    "/favicon-64x64.png",          st_icon
+    ROUTE M_GET,    "/favicon-128x128.png",        st_icon
+    ROUTE M_GET,    "/favicon-512x512.png",        st_icon
     ROUTE M_GET,    "/robots.txt",                 robots
     ROUTE M_GET,    "/",                           home
     ROUTE M_GET,    "/r/:",                        short_raw
@@ -374,6 +423,7 @@ FUNC route
     push r12
     push r13
     mov [req_arena], rdi
+    call http_reset
 
     mov rax, [request + REQ.target_ptr]
     mov [path], rax

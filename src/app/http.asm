@@ -38,8 +38,12 @@ errors:
     ERR 1008, "Invalid characters in original filename"
     ERR 1009, "Invalid filename"
     ERR 1014, "File with this name already exists"
+    ERR 1020, "Cannot PATCH without an action"
+    ERR 1027, "No files were deleted."
+    ERR 1028, "No files were updated."
     ERR 1021, "Cannot delete current session, use log out instead."
     ERR 1031, "Session not found in logged in sessions"
+    ERR 1038, "Username already exists"
     ERR 1041, "Vanity already exists"
     ERR 1042, "Vanity already taken"
     ERR 1044, "Invalid username or password"
@@ -48,17 +52,23 @@ errors:
     ERR 1061, "Invalid multipart/form-data request"
     ERR 1062, "No files in multipart/form-data request"
     ERR 1065, "Invalid MIME type"
+    ERR 1066, "Current password is incorrect"
+    ERR 1067, "Current password is required to set a new password"
+    ERR 1068, "Couldn't find current password for this account"
     ERR 2000, "Invalid login session"
     ERR 2001, "Invalid token"
     ERR 3005, "Incorrect password"
     ERR 3011, "You do not own this folder"
     ERR 3012, "Shortening this URL would exceed your quota of X URLs"
+    ERR 3013, "You don't have permission to delete the selected files"
+    ERR 3014, "You don't have permission to modify the selected files"
     ERR 3018, "Invalid access token provided."
     ERR 4000, "File not found"
     ERR 4001, "Folder not found"
     ERR 4012, "File request not found"
     ERR 5001, "File is too large"
     ERR 5002, "Storage quota exceeded"
+    ERR 6002, "Failed to rename file in datasource"
     ERR 6003, "There was an error during a healthcheck"
     ERR 9000, "Internal Server Error"      ; as upstream's catch-all handler
     ERR 9001, "Forbidden"
@@ -67,8 +77,15 @@ errors:
     ERR 9005, "Database operation failed"
     dw 0, 0
 
+%define OVERRIDES_MAX 16
+
 section .bss
-global req_arena, req_query, req_query_len
+global req_arena, req_query, req_query_len, body_override
+; A dashboard form reuses the API handlers: these stand in for the request's
+; JSON body and x-zipline-* headers.
+body_override:  resq 2          ; pointer 0: the request's own body
+override_count: resq 1
+overrides:      resb OVERRIDES_MAX * HDR_size
 req_arena:     resq 1           ; ARENA*
 req_query:     resq 1           ; after '?', still encoded
 req_query_len: resq 1
@@ -106,6 +123,29 @@ FUNC sb_new
     pop rbx
     ret
 
+; http_reset(): forget the last request's overrides
+FUNC http_reset
+    mov qword [body_override], 0
+    mov qword [override_count], 0
+    ret
+
+; http_override(name, name_len, value, value_len): a header the handlers will
+; see. The strings must live as long as the request.
+FUNC http_override
+    mov rax, [override_count]
+    cmp rax, OVERRIDES_MAX
+    jae .out
+    inc qword [override_count]
+    imul rax, rax, HDR_size
+    lea r8, [overrides]
+    add r8, rax
+    mov [r8 + HDR.name_ptr], rdi
+    mov [r8 + HDR.name_len], rsi
+    mov [r8 + HDR.val_ptr], rdx
+    mov [r8 + HDR.val_len], rcx
+.out:
+    ret
+
 ; http_header(name, len) -> rax = value | 0, rdx = length   (first one wins)
 FUNC http_header
     push rbx
@@ -115,6 +155,23 @@ FUNC http_header
     sub rsp, 8
     mov r12, rdi
     mov r13, rsi
+    xor r14d, r14d
+.override:
+    cmp r14, [override_count]
+    jae .real
+    imul rbx, r14, HDR_size
+    lea rax, [overrides]
+    add rbx, rax
+    mov rdi, [rbx + HDR.name_ptr]
+    mov rsi, [rbx + HDR.name_len]
+    mov rdx, r12
+    mov rcx, r13
+    call mem_eq_nocase
+    test eax, eax
+    jnz .found
+    inc r14
+    jmp .override
+.real:
     xor r14d, r14d
 .next:
     cmp r14, [request + REQ.header_count]
@@ -576,6 +633,13 @@ FUNC content_type_is
 ; read_json() -> rax = the body's JSON object | 0 with the error replied
 FUNC read_json
     push rbx
+    mov rax, [body_override]
+    test rax, rax
+    jz .from_request
+    mov rsi, rax
+    mov rdx, [body_override + 8]
+    jmp .parse
+.from_request:
     lea rdi, [mime_json]
     mov esi, mime_json_len
     call content_type_is
@@ -600,6 +664,7 @@ FUNC read_json
     test rax, rax
     jz .none
     mov rsi, rax
+.parse:
     mov rdi, [req_arena]
     call json_parse
     test rax, rax

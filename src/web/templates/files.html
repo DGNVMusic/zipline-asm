@@ -1,0 +1,28 @@
+{{>head}}
+<h1>{{%files:page.title}}</h1>
+<form class="card row" method="get" action="/dashboard/files">
+<input type="search" name="q" value="{{q}}" placeholder="{{%files:table.search.name}}" aria-label="{{%files:table.search.name}}">
+<select name="sort" aria-label="sort">{{#sorts}}<option value="{{value}}"{{#selected}} selected{{/selected}}>{{#by_date}}{{%files:table.columns.createdAt}}{{/by_date}}{{#by_name}}{{%files:table.columns.name}}{{/by_name}}{{#by_size}}{{%files:table.columns.size}}{{/by_size}}{{#by_views}}{{%files:table.columns.views}}{{/by_views}}</option>{{/sorts}}</select>
+<select name="order" aria-label="order"><option value="desc"{{^ascending}} selected{{/ascending}}>↓</option><option value="asc"{{#ascending}} selected{{/ascending}}>↑</option></select>
+<label class="check"><input type="checkbox" name="favorite" value="true"{{#favorite}} checked{{/favorite}}>{{%files:views.favoriteFiles}}</label>
+<button>🔍</button>
+<a class="button primary" href="/dashboard/upload/file">{{%files:views.uploadFile}}</a>
+</form>
+{{#empty}}<p class="muted">{{%files:views.noFiles}}</p>{{/empty}}
+<form method="post" action="/dashboard/files/bulk">
+<div class="grid">{{#list.page}}
+<article class="file"><a class="thumb" href="/dashboard/files/{{id}}">{{#image}}<img loading="lazy" alt="" src="/api/user/files/{{id}}/raw{{#token}}?token={{token|url}}{{/token}}">{{/image}}{{^image}}{{type}}{{/image}}</a>
+<div class="meta"><input type="checkbox" name="id" value="{{id}}" aria-label="{{name}}"><div><a class="name" href="/dashboard/files/{{id}}">{{#favorite}}★ {{/favorite}}{{name}}</a><span class="muted">{{size|bytes}} · {{createdAt|date}}{{#password}} · 🔒{{/password}}</span></div></div></article>{{/list.page}}
+</div>
+{{^empty}}<div class="card row">
+<button name="action" value="favorite">{{%files:table.selection.favorite}}</button>
+<button name="action" value="unfavorite">{{%files:table.selection.unfavorite}}</button>
+<button class="danger" name="action" value="delete" data-confirm="{{%files:table.selection.delete}}?">{{%files:table.selection.delete}}</button>
+</div>{{/empty}}
+</form>
+{{^empty}}<nav class="pager">
+{{#prev}}<a class="button" href="/dashboard/files?{{base}}page={{prev}}">←</a>{{/prev}}
+<span>{{%files:views.pagination}}</span>
+{{#next}}<a class="button" href="/dashboard/files?{{base}}page={{next}}">→</a>{{/next}}
+</nav>{{/empty}}
+{{>foot}}

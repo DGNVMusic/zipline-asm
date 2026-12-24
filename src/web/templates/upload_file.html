@@ -1,0 +1,19 @@
+{{>head}}
+<h1>{{%upload:file.title}}</h1>
+<form class="card" method="post" action="/dashboard/upload/file" enctype="multipart/form-data">
+<div class="drop">{{%upload:file.dropzone.title}}
+<input type="file" name="file" multiple required aria-label="{{%upload:file.title}}">
+<p class="muted">{{%upload:file.dropzone.limit}}</p></div>
+<div class="fields">
+<label>{{%upload:options.deletesAt.label}}<select name="x-zipline-deletes-at"><option value="">—</option><option value="5m">{{%upload:options.expirations.minutes5}}</option><option value="30m">{{%upload:options.expirations.minutes30}}</option><option value="1h">{{%upload:options.expirations.hour1}}</option><option value="12h">{{%upload:options.expirations.hours12}}</option><option value="1d">{{%upload:options.expirations.day1}}</option><option value="7d">{{%upload:options.expirations.days7}}</option><option value="30d">{{%upload:options.expirations.month1}}</option><option value="1y">{{%upload:options.expirations.year1}}</option><option value="never">{{%upload:options.expirations.never}}</option></select></label>
+<label>{{%upload:options.format.label}}<select name="x-zipline-format"><option value="">—</option><option value="random">{{%upload:options.format.random}}</option><option value="date">{{%upload:options.format.date}}</option><option value="uuid">UUID</option><option value="name">{{%upload:options.format.name}}</option><option value="random-words">{{%upload:options.format.gfycat}}</option></select></label>
+<label>{{%upload:options.maxViews.label}}<input type="number" min="0" name="x-zipline-max-views"></label>
+<label>{{%upload:options.password.label}}<input type="password" name="x-zipline-password" autocomplete="new-password"></label>
+</div>
+<div class="row">
+<label class="check"><input type="checkbox" name="x-zipline-original-name" value="true">{{%upload:options.originalName.label}}</label>
+<label class="check"><input type="checkbox" name="x-zipline-extensionless" value="true">{{%upload:options.extensionless.label}}</label>
+</div>
+<button class="primary">{{%common:actions.upload}}</button>
+</form>
+{{>foot}}

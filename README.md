@@ -8,11 +8,17 @@ assembly. No libc, no libraries, only raw Linux system calls. It is a proof of c
 
 ## Status
 
-Phases 0 to 4 of [PLAN.md](PLAN.md) are done: **ShareX and curl can upload and download.** There is no
-dashboard yet, so accounts are set up with `curl`.
+Phases 0 to 5 of [PLAN.md](PLAN.md) are done: **ShareX and curl can upload and download, and there is a
+dashboard** for signing in, uploading and managing your own files and short URLs. It is rendered on the
+server and works without JavaScript; a small script adds drag and drop, copy buttons and delete
+confirmations. It has upstream's 13 languages, its built-in themes (plus `./themes/*.theme.json`) and
+the PWA manifest.
 
 | Works | Routes |
 | --- | --- |
+| Dashboard: home with statistics, files, uploads, URLs, settings, ShareX configs | `/dashboard`, `/auth/login`, `/auth/setup` |
+| Your files: list, search, sort, edit, rename, favourite, delete, in bulk | `/api/user/files`, `/api/user/recent`, `/api/user/stats` |
+| Changing your username and password | `PATCH /api/user` |
 | First setup, login with password (and TOTP for accounts that already have it), logout | `/api/setup`, `/api/auth/login`, `/api/auth/logout` |
 | Current user, API token, sessions | `/api/user`, `/api/user/token`, `/api/user/sessions` |
 | Uploads with upstream's `x-zipline-*` headers and quotas | `POST /api/upload` |
@@ -32,15 +38,19 @@ rate limits, so nothing slows down password guessing.**
 
 Not built yet:
 
-- The dashboard, and everything only it uses: other users, folders, tags, invites, statistics, file
-  management and changing settings.
+- Other users and everything about managing them, folders, tags, invites, metrics, avatars, quick
+  links, view settings, turning two-factor codes on or off, and the server's settings. The API
+  answers `9002` for the parts of a request that need them.
 - Thumbnails, image compression, GPS removal (uploads keep their metadata), chunked uploads, file
   requests, webhooks, S3, OAuth, passkeys, Discord component layouts.
-- File pages: `/view` only asks for a password or links to the file.
+- File pages: `/view` only asks for a password or links to the file. In the dashboard, only images,
+  video and audio are previewed.
 - Rate limits, scheduled clean-up (expired files are removed when someone asks for them).
 
 Different on purpose, or simpler:
 
+- The dashboard's pages and addresses are its own, not a copy of upstream's React app. The theme and
+  language are kept in cookies, and dates are shown in UTC.
 - A file over the size limit is refused with `E5001` and the limit. Upstream answers "no files".
 - Invalid request bodies get `E1000` without upstream's list of issues.
 - Login cookies are this server's own format, so users sign in again when switching.
@@ -58,7 +68,7 @@ Server and database:
 - Database connections are not encrypted, and `sslmode=require` and stricter are refused. Passwords
   are checked with SCRAM-SHA-256 or sent in clear if the server asks; `md5` is not supported.
 - Settings are read once at start-up.
-- No CORS headers or `OPTIONS` preflight.
+- No CORS headers or `OPTIONS` preflight. Dashboard forms sent from another site are refused.
 - Requests sent with `Transfer-Encoding: chunked` get a 501.
 - Log timestamps are UTC, not local time.
 - Encrypted values with a GCM tag shorter than 16 bytes are refused. Upstream accepts down to 4.
@@ -81,7 +91,10 @@ export CORE_SECRET="$(head -c 48 /dev/urandom | base64 | tr -d '/+=\n')"   # kee
 
 Files go to `./uploads` unless `DATASOURCE_LOCAL_DIRECTORY` says otherwise.
 
-### First user, token, upload
+Then open <http://127.0.0.1:3000>. The first visit asks you to create the administrator. ShareX
+configs are under Settings.
+
+### The same with curl
 
 ```sh
 base=http://127.0.0.1:3000
@@ -95,7 +108,7 @@ curl -H "authorization: $TOKEN" -H 'content-type: application/json' \
      -d '{"destination":"https://example.com"}' $base/api/user/urls
 ```
 
-### ShareX
+### ShareX by hand
 
 Save as `zipline.sxcu`, put in your address and token, and open it:
 
@@ -144,6 +157,13 @@ Also needs Python 3, `binutils` and `curl`.
 - The differential tests compare crypto and JSON with Node, and run upstream next to the rewrite to
   compare their answers to the same requests. They need `node` and the original with its
   dependencies installed (`UPSTREAM=../zipline` by default), and are skipped otherwise.
+- The browser tests drive the dashboard in Chromium and are skipped without Playwright:
+
+  ```sh
+  python3 -m venv venv && venv/bin/pip install playwright
+  venv/bin/playwright install --with-deps --only-shell chromium
+  make browser PYTHON=venv/bin/python
+  ```
 
 ## Settings
 
@@ -161,7 +181,8 @@ Names match upstream, including the `NAME_FILE` form that reads the value from a
 | `ZIPLINE_WORKERS` | `16` | New in this rewrite, 1 to 256 |
 | `ZIPLINE_NO_COLOR` | | Any value turns log colour off |
 
-The upload, URL and feature settings that upstream keeps in its database (`FILES_*`, `URLS_*`,
+The upload, URL, website and feature settings that upstream keeps in its database (`FILES_*`, `URLS_*`,
+`WEBSITE_TITLE`, `WEBSITE_THEME_*`, `PWA_*`,
 `CORE_RETURN_HTTPS_URLS`, `CORE_DEFAULT_DOMAIN`, `CORE_TEMP_DIRECTORY`, `FEATURES_ROBOTS_TXT`,
 `FEATURES_HEALTHCHECK`, `FEATURES_DELETE_ON_MAX_VIEWS`) are read from the same table, and the same
 variables override them.
@@ -175,8 +196,9 @@ src/db/     PostgreSQL protocol, SCRAM, migrations
 src/crypto/ hashes, HMAC, AES-GCM, argon2id, hex and base64, randomness
 src/net/    listening socket, HTTP parser, multipart, responses, connection loop
 src/app/    routes, accounts, uploads, file serving, short URLs, master and worker processes
-assets/     upstream's migrations, type and word lists, embedded in the binary
-tests/      assembly unit tests, end-to-end, differential and database tests, purity check
+src/web/    dashboard pages, HTML templates, translations, themes, stylesheet and script
+assets/     upstream's migrations, type and word lists, translations, themes and icons, embedded
+tests/      assembly unit tests, end-to-end, differential, database and browser tests, purity check
 ```
 
 ## Credits

@@ -1,0 +1,18 @@
+{{>head}}
+<h1>{{%upload:text.title}}</h1>
+<form class="card" method="post" action="/dashboard/upload/text" enctype="multipart/form-data">
+<label>{{%upload:text.language}}<select name="ext"><option value="txt">Text</option><option value="md">Markdown</option><option value="json">JSON</option><option value="js">JavaScript</option><option value="ts">TypeScript</option><option value="py">Python</option><option value="sh">Shell</option><option value="html">HTML</option><option value="css">CSS</option><option value="c">C</option><option value="asm">Assembly</option><option value="yaml">YAML</option><option value="log">Log</option></select></label>
+<label>{{%upload:text.tabs.text}}<textarea name="text" required spellcheck="false"></textarea></label>
+<div class="fields">
+<label>{{%upload:options.deletesAt.label}}<select name="x-zipline-deletes-at"><option value="">—</option><option value="5m">{{%upload:options.expirations.minutes5}}</option><option value="30m">{{%upload:options.expirations.minutes30}}</option><option value="1h">{{%upload:options.expirations.hour1}}</option><option value="12h">{{%upload:options.expirations.hours12}}</option><option value="1d">{{%upload:options.expirations.day1}}</option><option value="7d">{{%upload:options.expirations.days7}}</option><option value="30d">{{%upload:options.expirations.month1}}</option><option value="1y">{{%upload:options.expirations.year1}}</option><option value="never">{{%upload:options.expirations.never}}</option></select></label>
+<label>{{%upload:options.format.label}}<select name="x-zipline-format"><option value="">—</option><option value="random">{{%upload:options.format.random}}</option><option value="date">{{%upload:options.format.date}}</option><option value="uuid">UUID</option><option value="name">{{%upload:options.format.name}}</option><option value="random-words">{{%upload:options.format.gfycat}}</option></select></label>
+<label>{{%upload:options.maxViews.label}}<input type="number" min="0" name="x-zipline-max-views"></label>
+<label>{{%upload:options.password.label}}<input type="password" name="x-zipline-password" autocomplete="new-password"></label>
+</div>
+<div class="row">
+<label class="check"><input type="checkbox" name="x-zipline-original-name" value="true">{{%upload:options.originalName.label}}</label>
+<label class="check"><input type="checkbox" name="x-zipline-extensionless" value="true">{{%upload:options.extensionless.label}}</label>
+</div>
+<button class="primary">{{%common:actions.upload}}</button>
+</form>
+{{>foot}}

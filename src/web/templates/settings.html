@@ -1,0 +1,38 @@
+{{>head}}
+<h1>{{%settings:title}}</h1>
+<form class="card" method="post" action="/dashboard/settings/profile">
+<h2>{{%settings:user.title}}</h2>
+<div class="fields">
+<label>{{%settings:user.form.username.label}}<input name="username" autocomplete="username" value="{{username}}"></label>
+<label>{{%settings:user.form.password.label}}<input type="password" name="password" autocomplete="new-password"><small>{{%settings:user.form.password.description}}</small></label>
+<label>{{%settings:user.form.currentPassword.label}}<input type="password" name="currentPassword" autocomplete="current-password"><small>{{%settings:user.form.currentPassword.description}}</small></label>
+</div>
+<button class="primary">{{%common:actions.save}}</button>
+</form>
+<section class="card">
+<h2>{{%settings:user.tokenLabel}}</h2>
+<details><summary>{{%settings:user.tokenHidden}}</summary><p><code>{{token}}</code></p>
+<button type="button" data-copy="{{token}}" data-raw="1">{{%common:actions.copy}}</button></details>
+<form method="post" action="/dashboard/settings/token" data-confirm="{{%layout:token.refresh.title}}"><p><button class="danger">{{%layout:userMenu.refreshToken}}</button></p></form>
+<h2>{{%settings:generators.title}} (ShareX)</h2>
+<p class="row"><a class="button" href="/dashboard/settings/uploader?type=file">{{%settings:generators.modal.destinationType.options.file}}</a>
+<a class="button" href="/dashboard/settings/uploader?type=url">{{%settings:generators.modal.destinationType.options.url}}</a></p>
+</section>
+<form class="card" method="post" action="/dashboard/settings/appearance">
+<h2>{{%settings:dashboard.sections.appearance}}</h2>
+<div class="fields">
+<label>{{%settings:dashboard.theme.label}}<select name="theme">{{#themes}}<option value="{{id}}"{{#selected}} selected{{/selected}}>{{name}}</option>{{/themes}}</select></label>
+<label>{{%common:language.label}}<select name="language">{{#languages}}<option value="{{code}}"{{#selected}} selected{{/selected}}>{{name}}</option>{{/languages}}</select></label>
+</div>
+<button class="primary">{{%common:actions.save}}</button>
+</form>
+<section class="card">
+<h2>{{%settings:sessions.title}}</h2>
+{{#sessions}}{{?other}}<table>
+<tr><th>{{%settings:sessions.table.client}}</th><th>{{%settings:sessions.table.device}}</th><th>{{%settings:sessions.table.loggedInAt}}</th><th></th></tr>
+{{#other}}<tr><td>{{client}}</td><td>{{device}}</td><td>{{createdAt|date}}</td><td><form method="post" action="/dashboard/settings/sessions"><input type="hidden" name="session" value="{{id}}"><button>{{%settings:sessions.modals.logoutDevice.confirm}}</button></form></td></tr>{{/other}}
+</table>
+<form method="post" action="/dashboard/settings/sessions" data-confirm="{{%settings:sessions.modals.logoutAll.message}}"><p><button class="danger" name="all" value="true">{{%settings:sessions.logoutAll}}</button></p></form>{{/other}}
+{{^other}}<p class="muted">{{%settings:sessions.empty}}</p>{{/other}}{{/sessions}}
+</section>
+{{>foot}}

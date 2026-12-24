@@ -1,0 +1,13 @@
+{{>head}}
+<h1>{{%auth:setup.title}}</h1>
+<p>{{%auth:setup.description}}</p>
+<form class="card" method="post" action="/auth/setup">
+<label>{{%settings:user.form.username.label}}
+<input name="username" autocomplete="username" required value="{{typed}}" autofocus></label>
+<label>{{%settings:user.form.password.label}}
+<input type="password" name="password" autocomplete="new-password" required></label>
+<label>{{%auth:setup.confirmPassword}}
+<input type="password" name="confirm" autocomplete="new-password" required></label>
+<button class="primary">{{%auth:setup.submit}}</button>
+</form>
+{{>foot}}

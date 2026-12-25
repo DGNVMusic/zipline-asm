@@ -53,7 +53,7 @@ section .rodata
 LSTR s_http, "http://"
 LSTR s_https, "https://"
 LSTR s_space_http, " HTTP/1.1", 13, 10, "Host: "
-LSTR s_common, "Connection: close", 13, 10, "User-Agent: zipline", 13, 10, "Accept: */*", 13, 10
+LSTR s_common, "Connection: close", 13, 10, "User-Agent: zipline", 13, 10
 LSTR s_identity, "Accept-Encoding: identity", 13, 10
 LSTR s_content_length, "Content-Length: "
 LSTR h_content_length, "content-length"

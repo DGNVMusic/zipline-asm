@@ -66,6 +66,7 @@ database: build/zipline build/dbtool
 	python3 -I tests/database/test_database.py build/zipline build/dbtool $(abspath $(UPSTREAM))
 	python3 -I tests/database/test_app.py build/zipline
 	python3 -I tests/database/test_pages.py build/zipline
+	python3 -I tests/database/test_remote.py build/zipline
 
 browser: build/zipline
 	$(PYTHON) -I tests/browser/test_browser.py build/zipline

@@ -19,7 +19,7 @@ extern st_website_login_background, st_website_login_background_blur, st_website
 extern st_theme_default, st_theme_dark, st_theme_light
 extern st_chunks_max, st_chunks_size, st_chunks_enabled
 extern st_features_file_requests, st_features_oauth_registration, st_user_registration
-extern st_features_metrics_enabled, st_features_metrics_admin_only, st_features_version_checking
+extern st_features_metrics_enabled, st_features_metrics_admin_only
 extern st_oauth_bypass_local_login, st_oauth_login_only
 extern st_oauth_discord_client_id, st_oauth_discord_client_secret
 extern st_oauth_github_client_id, st_oauth_github_client_secret
@@ -607,21 +607,3 @@ FUNC api_server_status
     pop rbx
     ret
 
-; GET /api/version. Asking GitHub for updates needs the HTTP client of a later
-; phase, so the check reports itself failed.
-FUNC api_version
-    sub rsp, 8
-    call auth_require
-    test eax, eax
-    jz .out
-    mov edi, 6001
-    cmp qword [st_features_version_checking], 0
-    jne .error
-    cmp qword [user + USER.role], ROLE_ADMIN
-    jae .error
-    mov edi, 9002
-.error:
-    call api_error
-.out:
-    add rsp, 8
-    ret

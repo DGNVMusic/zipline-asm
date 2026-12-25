@@ -3,3 +3,4 @@ uploads/
 __pycache__/
 venv/
 core.[0-9]*
+.env

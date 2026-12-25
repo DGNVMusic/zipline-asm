@@ -1,12 +1,16 @@
 ; What an upload does to its pictures: taking the metadata out (src/lib/gps)
 ; and compressing them (src/lib/compress.ts). Both work on the temporary file.
+;
+; The pictures are read and written by our own codecs (src/media). AVIF is the
+; one format we do not decode: ffmpeg turns it into a PNG first. A picture that
+; neither can read (JPEG XL, HEIC) is kept as it is, as upstream's sharp does.
 
 %include "macros.inc"
 %include "media.inc"
 
 extern media_run, media_release, media_out, media_out_len, media_flags
-extern strip_job, ffmpeg_run, convert_job, convert_handles, m_sniff
-extern ralloc, mem_copy, fmt_u64, make_cuid, write_all, st_temp_dir
+extern strip_job, ffmpeg_run, ff_error_len, convert_job, convert_handles, m_sniff
+extern ralloc, mem_copy, make_cuid, write_all, st_temp_dir
 
 %define STAT_SIZE_OFF 48
 
@@ -20,18 +24,12 @@ a_threads:  db "-threads", 0
 a_one:      db "1", 0
 a_maxpix:   db "-max_pixels", 0
 a_pixels:   db "67108864", 0
+a_f:        db "-f", 0
+a_mov:      db "mov", 0
 a_i:        db "-i", 0
 a_y:        db "-y", 0
 a_frames:   db "-frames:v", 0
 a_update:   db "-update", 0
-a_codec:    db "-c:v", 0
-a_mjpeg:    db "mjpeg", 0
-a_pixfmt:   db "-pix_fmt", 0
-a_yuvj:     db "yuvj420p", 0
-a_q:        db "-q:v", 0
-a_quality:  db "-quality", 0
-a_libjxl:   db "libjxl", 0
-a_distance: db "-distance", 0
 ext_jpg:    db "jpg", 0
 ext_png:    db "png", 0
 ext_webp:   db "webp", 0
@@ -40,7 +38,8 @@ ext_jxl:    db "jxl", 0
 section .bss align=16
 statbuf:    resb 144
 argv:       resq 32
-number:     resb 32
+source_len: resq 1
+between:    resq 1                  ; the PNG ffmpeg made of an AVIF, or 0
 
 section .text
 
@@ -249,17 +248,13 @@ FUNC image_strip
     ARG rax
 %endmacro
 
-; ffmpeg_convert(source, target, fmt, quality) -> eax = 1 | 0
-ffmpeg_convert:
+; avif_to_png(source, target) -> eax = 1 | 0
+avif_to_png:
     push rbx
     push r12
-    push r13
-    push r14
     push r15
     mov rbx, rdi
     mov r12, rsi
-    mov r13d, edx
-    mov r14d, ecx
     lea r15, [argv]
     ARG_OF a_ffmpeg
     ARG_OF a_nostdin
@@ -269,80 +264,91 @@ ffmpeg_convert:
     ARG_OF a_one
     ARG_OF a_maxpix
     ARG_OF a_pixels
+    ARG_OF a_f                      ; it is read as ISOBMFF and nothing else
+    ARG_OF a_mov
     ARG_OF a_i
     ARG rbx
-    cmp r13d, FMT_WEBP              ; which keeps an animation whole
-    je .webp
     ARG_OF a_frames
     ARG_OF a_one
     ARG_OF a_update
     ARG_OF a_one
-    cmp r13d, FMT_JPEG
-    je .jpeg
-    cmp r13d, FMT_JXL
-    je .jxl
-    jmp .output
-.jpeg:
-    ARG_OF a_codec
-    ARG_OF a_mjpeg
-    ARG_OF a_pixfmt
-    ARG_OF a_yuvj
-    ARG_OF a_q
-    ; 100 -> 2 (best), 1 -> 31
-    mov eax, 100
-    sub eax, r14d
-    imul eax, eax, 29
-    xor edx, edx
-    mov ecx, 99
-    div ecx
-    add eax, 2
-    mov esi, eax
-    lea rdi, [number]
-    call fmt_u64
-    mov byte [rax], 0
-    ARG_OF number
-    jmp .output
-.jxl:
-    ARG_OF a_codec
-    ARG_OF a_libjxl
-    ARG_OF a_distance
-    ; libjxl's own scale: quality 90 is distance 1.0
-    mov eax, 100
-    sub eax, r14d
-    xor edx, edx
-    mov ecx, 10
-    div ecx                         ; eax.edx
-    lea rdi, [number]
-    push rdx
-    push rdx
-    mov esi, eax
-    call fmt_u64
-    pop rdx
-    pop rdx
-    mov byte [rax], '.'
-    add edx, '0'
-    mov [rax + 1], dl
-    mov byte [rax + 2], 0
-    ARG_OF number
-    jmp .output
-.webp:
-    ARG_OF a_quality
-    mov esi, r14d
-    lea rdi, [number]
-    call fmt_u64
-    mov byte [rax], 0
-    ARG_OF number
-.output:
     ARG_OF a_y
     ARG r12
     ARG 0
     lea rdi, [argv]
     call ffmpeg_run
     pop r15
-    pop r14
-    pop r13
     pop r12
     pop rbx
+    ret
+
+; avif_beyond_ffmpeg(ptr, len) -> eax = 1 if the file says it has transparency,
+; a turn, a mirroring or tiles. ffmpeg may drop these without a word, so such
+; a picture is not compressed. Only the boxes that describe it are searched.
+; It reads the upload outside the sandbox, so the fuzzer calls it too.
+FUNC avif_beyond_ffmpeg
+    lea r8, [rdi + rsi]             ; the end
+    mov r10, 'auxiliar'
+    mov r11, 'ry:alpha'
+.box:
+    mov rax, r8
+    sub rax, rdi
+    cmp rax, 8
+    jb .no
+    mov ecx, [rdi]
+    bswap ecx                       ; the box's size
+    mov edx, 8                      ; and its header's
+    cmp ecx, 1
+    jne .to_end
+    cmp rax, 16
+    jb .no
+    mov rcx, [rdi + 8]
+    bswap rcx
+    mov edx, 16
+.to_end:
+    test rcx, rcx
+    jnz .sized
+    mov rcx, rax
+.sized:
+    cmp rcx, rdx
+    jb .no
+    cmp rcx, rax
+    ja .no
+    lea r9, [rdi + rcx]             ; the next box
+    cmp dword [rdi + 4], 'meta'
+    je .search
+    cmp dword [rdi + 4], 'moov'
+    jne .next
+.search:
+    add rdi, rdx
+.byte:
+    mov rax, r9
+    sub rax, rdi
+    cmp rax, 4
+    jb .next
+    cmp dword [rdi], 'irot'
+    je .yes
+    cmp dword [rdi], 'imir'
+    je .yes
+    cmp dword [rdi], 'grid'
+    je .yes
+    cmp rax, 15
+    jb .step
+    cmp [rdi], r10
+    jne .step
+    cmp [rdi + 7], r11
+    je .yes
+.step:
+    inc rdi
+    jmp .byte
+.next:
+    mov rdi, r9
+    jmp .box
+.yes:
+    mov eax, 1
+    ret
+.no:
+    xor eax, eax
     ret
 
 ; image_compress(source, fmt, quality) -> rax = a new temporary file | 0 when
@@ -356,21 +362,54 @@ FUNC image_compress
     mov rbx, rdi                    ; source
     mov r13d, esi                   ; format
     mov r14d, edx                   ; quality
+    mov qword [ff_error_len], 0
+    mov qword [between], 0
     mov edi, r13d
     call image_temp_path
     mov r15, rax                    ; target
 
-    ; our own codecs first
     mov rdi, rbx
     call map_file
     test rax, rax
     jz .failed
     mov r12, rax
-    push rdx
-    push rdx
+    mov [source_len], rdx
     mov rdi, rax
     mov rsi, rdx
     call m_sniff
+    cmp eax, FMT_AVIF
+    jne .native
+
+    ; an AVIF goes by way of a PNG
+    mov rdi, r12
+    mov rsi, [source_len]
+    call avif_beyond_ffmpeg
+    push rax
+    push rax
+    mov rdi, r12
+    mov rsi, [source_len]
+    SYSCALL SYS_munmap
+    pop rax
+    pop rax
+    test eax, eax
+    jnz .failed
+    mov edi, FMT_PNG
+    call image_temp_path
+    mov [between], rax
+    mov rdi, rbx
+    mov rsi, rax
+    call avif_to_png
+    test eax, eax
+    jz .failed
+    mov rdi, [between]
+    call map_file
+    test rax, rax
+    jz .failed
+    mov r12, rax
+    mov [source_len], rdx
+    mov eax, FMT_PNG
+
+.native:
     mov edi, eax
     mov esi, r13d
     call convert_handles
@@ -378,15 +417,14 @@ FUNC image_compress
     jz .foreign
     lea rdi, [convert_job]
     mov rsi, r12
-    mov rdx, [rsp]
+    mov rdx, [source_len]
     mov ecx, r13d
     mov r8d, r14d
     call media_run
     mov r14d, eax
     mov rdi, r12
-    mov rsi, [rsp]
+    mov rsi, [source_len]
     SYSCALL SYS_munmap
-    add rsp, 16
     test r14d, r14d
     jnz .failed
     mov rdi, r15
@@ -401,40 +439,31 @@ FUNC image_compress
     pop rax
     test rax, rax
     jnz .remove
+    mov r12, r15
     jmp .done
 .foreign:
     mov rdi, r12
-    mov rsi, [rsp]
+    mov rsi, [source_len]
     SYSCALL SYS_munmap
-    add rsp, 16
-    mov rdi, rbx
-    mov rsi, r15
-    mov edx, r13d
-    mov ecx, r14d
-    call ffmpeg_convert
-    test eax, eax
-    jz .remove
-    mov rdi, r15
-    call map_file
-    test rax, rax
-    jz .remove
-    mov r14, rdx
-    mov rdi, rax
-    mov rsi, rdx
-    SYSCALL SYS_munmap
-.done:
-    mov rax, r15
-    mov rdx, r14
-    jmp .out
+    jmp .failed
 .remove:
     mov edi, AT_FDCWD
     mov rsi, r15
     xor edx, edx
     SYSCALL SYS_unlinkat
 .failed:
-    xor eax, eax
+    xor r12d, r12d
+    xor r14d, r14d
+.done:
+    cmp qword [between], 0
+    je .out
+    mov edi, AT_FDCWD
+    mov rsi, [between]
     xor edx, edx
+    SYSCALL SYS_unlinkat
 .out:
+    mov rax, r12
+    mov rdx, r14
     pop r15
     pop r14
     pop r13

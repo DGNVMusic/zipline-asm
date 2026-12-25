@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_app import App, IMAGE, PASSWORD, USERNAME, Postgres, docker  # noqa: E402
 
 FFMPEG = shutil.which("ffmpeg")
+AVIFENC = shutil.which("avifenc")
 
 
 def jpeg_with_gps():
@@ -131,7 +132,6 @@ class Compression(Media):
     def compressed(self, percent="60", **headers):
         return self.upload("p.png", "image/png", png(), x_zipline_image_compression_percent=percent, **headers)
 
-    @unittest.skipUnless(FFMPEG, "needs ffmpeg")
     def test_formats(self):
         for kind, extension, magic in (("jpg", "jpg", b"\xff\xd8\xff"), ("jpeg", "jpg", b"\xff\xd8\xff"),
                                        ("png", "png", b"\x89PNG"), ("webp", "webp", b"RIFF"),
@@ -164,6 +164,48 @@ class Compression(Media):
             r = self.app.request("POST", "/api/upload", body=b"--bb--\r\n", auth=True,
                                  headers={"content-type": "multipart/form-data; boundary=bb", **headers})
             self.assertEqual(r.status, 400, r)
+
+    def keeps(self, name, mimetype, data):
+        file = self.upload(name, mimetype, data, x_zipline_image_compression_percent="60")
+        self.assertNotIn("compressed", file)
+        self.assertEqual(file["type"], mimetype)
+        self.assertEqual(self.raw(file["name"]), data)
+
+    def test_jpeg_xl_input_is_kept(self):
+        # we write JPEG XL but do not read it; upstream's sharp does not either
+        self.keeps("p.jxl", "image/jxl", b"\xff\x0a" + bytes(range(200)))
+
+    def avif(self, pixels):
+        with tempfile.TemporaryDirectory() as directory:
+            source, target = os.path.join(directory, "a.png"), os.path.join(directory, "a.avif")
+            with open(source, "wb") as f:
+                f.write(pixels)
+            subprocess.run([AVIFENC, source, target], check=True, stdout=subprocess.DEVNULL)
+            with open(target, "rb") as f:
+                return f.read()
+
+    @unittest.skipUnless(FFMPEG and AVIFENC, "needs ffmpeg and avifenc")
+    def test_avif_input(self):
+        data = self.avif(png())
+        for kind, magic in (("jpg", b"\xff\xd8\xff"), ("png", b"\x89PNG"), ("webp", b"RIFF"), ("jxl", b"")):
+            file = self.upload("p.avif", "image/avif", data, x_zipline_image_compression_percent="80",
+                               x_zipline_image_compression_type=kind)
+            self.assertIn("compressed", file, kind)
+            stored = self.raw(file["name"])
+            self.assertTrue(stored.startswith(magic), (kind, stored[:8]))
+            if kind == "png":
+                self.assertEqual(struct.unpack(">II", stored[16:24]), (64, 48))
+        self.assertEqual(os.listdir(self.app.temp), [], "temporary files left behind")
+
+    @unittest.skipUnless(FFMPEG and AVIFENC, "needs ffmpeg and avifenc")
+    def test_transparent_avif_is_kept(self):
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+        rows = b"".join(b"\0" + bytes(v for x in range(32) for v in (200, 20, 20, x * 8)) for _ in range(32))
+        source = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 32, 32, 8, 6, 0, 0, 0))
+                  + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+        self.keeps("p.avif", "image/avif", self.avif(source))
 
     def test_broken_picture_is_kept(self):
         data = b"\x89PNG\r\n\x1a\n" + bytes(range(200))

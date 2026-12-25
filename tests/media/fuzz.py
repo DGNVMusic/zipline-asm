@@ -44,9 +44,9 @@ def encoded(temp, image, name, *command):
     if os.path.exists(target):
         os.unlink(target)
     image.save(source)
-    subprocess.run([a.replace("{in}", source).replace("{out}", target) for a in command], capture_output=True)
+    done = subprocess.run([a.replace("{in}", source).replace("{out}", target) for a in command], capture_output=True)
     if not os.path.exists(target):
-        return None
+        sys.exit(f"fuzz: no seed from {command}: {done.stderr[-300:]}")
     with open(target, "rb") as f:
         return f.read()
 
@@ -87,7 +87,9 @@ def seeds(temp):
     add("tif", saved(picture("RGBA"), "TIFF", compression="tiff_lzw"))
     add("jxl", encoded(temp, picture(), "a.jxl", "cjxl", "{in}", "{out}", "-q", "80"))
     add("jxl", encoded(temp, picture("RGBA"), "b.jxl", "cjxl", "{in}", "{out}", "-q", "100"))
-    add("avif", encoded(temp, picture(), "a.avif", "avifenc", "-q", "60", "{in}", "{out}"))
+    add("avif", encoded(temp, picture(), "a.avif", "avifenc", "--min", "20", "--max", "40", "{in}", "{out}"))
+    add("avif", encoded(temp, picture("RGBA"), "b.avif", "avifenc", "--min", "20", "--max", "40", "{in}", "{out}"))
+    add("avif", encoded(temp, picture("RGB", (128, 64)), "c.avif", "avifenc", "--grid", "2x1", "{in}", "{out}"))
     return out
 
 
@@ -156,6 +158,8 @@ def one(tool, temp, index, kind, data, seed):
     target = source + ".out"
     jobs = [("strip", source, target), ("decode", source, target),
             ("convert", source, target, str(rng.randrange(1, 8)), str(rng.randrange(0, 101)))]
+    if kind == "avif":
+        jobs.append(("avif", source))
     bad = []
     for job in jobs:
         status = subprocess.run([tool, *job], capture_output=True, timeout=200).returncode

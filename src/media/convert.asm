@@ -1,5 +1,5 @@
-; Decoding a picture and encoding it again. A format with no codec here yet is
-; left to ffmpeg (convert_handles says which).
+; Decoding a picture and encoding it again. convert_handles says which pairs of
+; formats there are codecs for; imaging.asm sees to the rest.
 
 %include "macros.inc"
 %include "media.inc"

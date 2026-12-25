@@ -2,14 +2,16 @@
 ;   mediatool strip IN OUT          takes the metadata out
 ;   mediatool sniff IN              prints the format number
 ;   mediatool decode IN OUT         the picture as decode_job writes it
+;   mediatool avif IN               exits 1 if ffmpeg would lose some of it
 ;   mediatool convert IN OUT FORMAT QUALITY   FORMAT as FMT_*
 ; Prints the job's flags. Exit status: the MEDIA_* of the job.
+; IN ends where an unmapped page begins, so reading past it is a crash.
 
 %include "macros.inc"
 %include "media.inc"
 
 extern media_run, media_release, media_out, media_out_len, media_flags
-extern m_sniff, strip_job, decode_job, convert_job, read_file, write_all, fmt_u64
+extern avif_beyond_ffmpeg, m_sniff, strip_job, decode_job, convert_job, read_file, write_all, fmt_u64
 
 %define IN_MAX (256 << 20)
 %define MAP_NORESERVE 0x4000
@@ -23,6 +25,7 @@ number:   resb 32
 section .rodata
 cmd_strip: db "strip", 0
 cmd_sniff: db "sniff", 0
+cmd_avif: db "avif", 0
 cmd_decode: db "decode", 0
 cmd_convert: db "convert", 0
 
@@ -78,6 +81,40 @@ load:
     test rax, rax
     js fail
     mov [in_len], rax
+    call guard
+    pop rbx
+    ret
+
+; guard: moves the input so that it ends at a page boundary with nothing after
+guard:
+    push rbx
+    push r12
+    mov rbx, [in_len]
+    lea r12, [rbx + 4095]
+    and r12, -4096                  ; the pages the input needs
+    xor edi, edi
+    lea rsi, [r12 + 4096]
+    mov edx, PROT_READ | PROT_WRITE
+    mov r10d, MAP_PRIVATE | MAP_ANONYMOUS
+    mov r8, -1
+    xor r9d, r9d
+    SYSCALL SYS_mmap
+    cmp rax, -4096
+    ja fail
+    lea rdi, [rax + r12]
+    mov r12, rdi
+    mov esi, 4096
+    mov edx, PROT_NONE
+    SYSCALL SYS_mprotect
+    test rax, rax
+    js fail
+    mov rdi, r12
+    sub rdi, rbx
+    mov rsi, [input]
+    mov [input], rdi
+    mov rcx, rbx
+    rep movsb
+    pop r12
     pop rbx
     ret
 
@@ -138,6 +175,16 @@ _start:
     xor edi, edi
     jmp .exit
 .not_sniff:
+    mov rdi, r14
+    lea rsi, [cmd_avif]
+    call is_command
+    jne .not_avif
+    mov rdi, [input]
+    mov rsi, [in_len]
+    call avif_beyond_ffmpeg
+    mov edi, eax
+    jmp .exit
+.not_avif:
     cmp qword [r15], 4
     jb fail
     xor ecx, ecx

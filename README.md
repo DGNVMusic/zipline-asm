@@ -17,7 +17,8 @@ assembly. No libc, no libraries, only raw Linux system calls. It is a proof of c
 
 ## Status
 
-Phases 0 to 10 of [PLAN.md](PLAN.md) are done: **ShareX and curl can upload and download, and there is a
+Phases 0 to 10 of [PLAN.md](PLAN.md) are done, and phase 11 except for one part: AVIF has no decoder of
+its own here, `ffmpeg` reads it. **ShareX and curl can upload and download, and there is a
 dashboard** for files, folders, tags, short URLs, file requests, statistics, users, invites and the
 server's settings. It is rendered on the server and most of it works without JavaScript; a small script
 adds drag and drop, copy buttons, delete confirmations, uploads in chunks, choosing an avatar,
@@ -35,6 +36,9 @@ and the PWA manifest. Some labels on the newer pages are in English only.
 | Passkeys (WebAuthn): registering them and signing in with one | `/api/user/mfa/passkey`, `/api/auth/webauthn` |
 | Current user, API token, sessions | `/api/user`, `/api/user/token`, `/api/user/sessions` |
 | Uploads with upstream's `x-zipline-*` headers and quotas | `POST /api/upload` |
+| Compressing uploaded pictures to JPEG, PNG, WebP or JPEG XL, with this server's own codecs | `POST /api/upload` |
+| Removing EXIF, GPS, XMP, IPTC and comments from uploaded pictures, when the setting is on | `POST /api/upload` |
+| Video thumbnails, made by `ffmpeg` | `/api/server/thumbnails` |
 | Chunked uploads, and the records they leave | `POST /api/upload/partial`, `/api/user/files/incomplete` |
 | ZIP downloads of a folder, or of all your files | `/api/user/folders/:id/export`, `/api/user/export` |
 | Downloads with ranges, passwords, expiry and view limits | `/raw/:id`, `/u/:id`, `/r/:id` |
@@ -76,8 +80,7 @@ It has had no security review. Keys and passwords are not wiped from memory afte
 
 Not built yet:
 
-- Thumbnails, image compression, GPS removal (uploads keep their metadata), Discord component
-  layouts. A file set to show component layouts gets no embed tags.
+- Discord component layouts. A file set to show component layouts gets no embed tags.
 - In the dashboard, only images, video and audio are previewed; a file's own page shows the rest.
 
 Different on purpose, or simpler:
@@ -108,6 +111,23 @@ Different on purpose, or simpler:
   does; a locale or time zone named there is ignored. `::upper` and friends cover ASCII and Latin-1.
 - An unfinished OAuth sign-in is kept in a cookie of its own, as there is no session cookie before
   signing in. Profile pictures over 4 MB are not taken.
+
+Pictures and videos:
+
+- Video thumbnails need `ffmpeg` (on `PATH`, or named by `FFMPEG_PATH`), as upstream's do.
+- AVIF is not decoded by this server: compressing one runs `ffmpeg`, and without it the original is
+  kept. What comes out has lost the AVIF's colour profile and EXIF, and of an animation only the first
+  frame is left. An AVIF with transparency, a rotation or a mirroring is kept as it is, as is one made
+  of tiles.
+- HEIC and JPEG XL pictures are not read, so they are not compressed. Upstream does not either.
+- JPEG XL can be written. Upstream's image library cannot, and keeps the original when asked to.
+- Compressed pictures are not byte for byte upstream's. Lossy JPEG XL files are about 1.5 to 2 times
+  the size of libjxl's at similar quality.
+- Removing GPS data removes the other metadata too: upstream removes only the GPS tags. The colour
+  profile and the orientation stay.
+- The codecs and the metadata removal run in a child process under seccomp's strict mode, with
+  limits on pixels (16383×16383 over all frames), memory (1.5 GB) and time (60 seconds of processor).
+  `ffmpeg` is outside that sandbox, with its own memory limit and timeout.
 
 File pages:
 
@@ -257,6 +277,9 @@ Also needs Python 3, `binutils` and `curl`.
 - The differential tests compare crypto and JSON with Node, and run upstream next to the rewrite to
   compare their answers to the same requests. They need `node` and the original with its
   dependencies installed (`UPSTREAM=../zipline` by default), and are skipped otherwise.
+- The media tests need Python with Pillow, and use `exiftool`, `ffmpeg`, the libwebp tools, `cjxl`,
+  `djxl`, `avifenc`, `cjpeg` and libtiff's tools where present. `make fuzz FUZZ=40000` feeds damaged
+  pictures to every parser and decoder.
 - The browser tests drive the dashboard in Chromium and are skipped without Playwright:
 
   ```sh
@@ -285,6 +308,7 @@ Names match upstream, including the `NAME_FILE` form that reads the value from a
 | `DATASOURCE_S3_ENDPOINT`, `_FORCE_PATH_STYLE`, `_SUBDIRECTORY` | | |
 | `ZIPLINE_GITHUB_TOKEN`, `ZIPLINE_GIT_SHA` | | For the version check |
 | `ZIPLINE_GITHUB_API_URL`, `ZIPLINE_OAUTH_TEST_URL` | | For the tests only: they redirect the version check and the OAuth providers. Do not set them |
+| `FFMPEG_PATH` | | The `ffmpeg` to run, instead of the one on `PATH` |
 | `ZIPLINE_WORKERS` | `16` | New in this rewrite, 1 to 256 |
 | `ZIPLINE_NO_COLOR` | | Any value turns log colour off |
 
@@ -309,8 +333,11 @@ src/app/    routes, accounts, TOTP and WebAuthn, uploads, file serving, short UR
             worker processes
 src/web/    dashboard and file pages, HTML templates, translations, themes, stylesheets and scripts,
             highlighting, Markdown, LaTeX, HTML sanitizer, QR codes
+src/media/  metadata removal, DEFLATE, PNG, JPEG, GIF, TIFF, WebP, a JPEG XL encoder, the sandbox
+            they run in, and running ffmpeg
 assets/     upstream's migrations, type and word lists, translations, themes and icons, embedded
-tests/      assembly unit tests, end-to-end, differential, database and browser tests, purity check
+tests/      assembly unit tests, end-to-end, media, differential, database and browser tests, fuzzer,
+            purity check
 ```
 
 ## Credits

@@ -83,11 +83,12 @@ endstruc
 %define CHAIN_MAX 16
 
 ; What x509_verify_chain is asked.
+%define VC_ANY_HOST -1
 struc VC
     .chain    resq 1            ; DERREF[], the server's first
     .count    resq 1
     .store    resq 1
     .host     resq 1
-    .host_len resq 1
+    .host_len resq 1            ; VC_ANY_HOST to check the chain alone
     .now      resq 1            ; seconds since 1970
 endstruc

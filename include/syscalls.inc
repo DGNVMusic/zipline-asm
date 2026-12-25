@@ -62,6 +62,8 @@
 %define EPROTO        71
 %define EBADMSG       74
 %define ECONNABORTED  103
+%define ECONNREFUSED  111
+%define EINPROGRESS   115
 %define ECONNRESET    104
 %define ENOTCONN      107
 %define EREMOTEIO     121

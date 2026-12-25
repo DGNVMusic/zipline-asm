@@ -897,11 +897,14 @@ FUNC x509_verify_chain
 
     lea rbx, [certs]
     mov rdi, rbx
+    cmp qword [r14 + VC.host_len], VC_ANY_HOST
+    je .named
     mov rsi, [r14 + VC.host]
     mov rdx, [r14 + VC.host_len]
     call x509_host_matches
     test eax, eax
     jz .wrong_host
+.named:
     call validity
     test eax, eax
     jnz .out

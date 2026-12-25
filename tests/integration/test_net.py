@@ -4,14 +4,25 @@ run in this process: no outside network is used.
     python3 -I tests/integration/test_net.py build/nettool
 """
 
+import datetime
+import hashlib
+import ipaddress
 import os
+import random
 import socket
+import ssl
 import struct
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 TOOL = os.path.abspath(sys.argv.pop(1))
 
@@ -186,6 +197,395 @@ class Dns(unittest.TestCase):
 
     def test_answers_to_other_questions_are_ignored(self):
         self.assertEqual(self.resolve("spoof.test"), "10.0.0.7")
+
+
+class Pki:
+    """A throwaway certificate authority and server certificates."""
+
+    def __init__(self, directory):
+        self.directory = directory
+        self.ca_key, self.ca = self.authority("Test Root")
+        self.other_key, self.other = self.authority("Unrelated Root")
+        self.ca_file = self.save("ca.pem", self.pem(self.ca))
+        self.other_file = self.save("other.pem", self.pem(self.other))
+        self.count = 0
+
+    def save(self, name, data):
+        path = os.path.join(self.directory, name)
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    @staticmethod
+    def pem(certificate):
+        return certificate.public_bytes(serialization.Encoding.PEM)
+
+    @staticmethod
+    def name(common):
+        return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common)])
+
+    def authority(self, common):
+        key = ec.generate_private_key(ec.SECP384R1())
+        now = datetime.datetime.now(datetime.timezone.utc)
+        usage = x509.KeyUsage(True, False, False, False, False, True, True, False, False)
+        certificate = (x509.CertificateBuilder()
+                       .subject_name(self.name(common)).issuer_name(self.name(common))
+                       .public_key(key.public_key()).serial_number(x509.random_serial_number())
+                       .not_valid_before(now - datetime.timedelta(days=30))
+                       .not_valid_after(now + datetime.timedelta(days=30))
+                       .add_extension(x509.BasicConstraints(True, None), True)
+                       .add_extension(usage, True)
+                       .sign(key, hashes.SHA384()))
+        return key, certificate
+
+    def leaf(self, names=("localhost", "127.0.0.1"), kind="p256", days=(-1, 1), ca=None):
+        """-> (certificate file, key file), signed by the test root"""
+        ca_certificate, ca_key = ca or (self.ca, self.ca_key)
+        if kind == "p256":
+            key = ec.generate_private_key(ec.SECP256R1())
+        elif kind == "p384":
+            key = ec.generate_private_key(ec.SECP384R1())
+        else:
+            key = rsa.generate_private_key(65537, int(kind))
+        now = datetime.datetime.now(datetime.timezone.utc)
+        alternatives = []
+        for entry in names:
+            try:
+                alternatives.append(x509.IPAddress(ipaddress.ip_address(entry)))
+            except ValueError:
+                alternatives.append(x509.DNSName(entry))
+        certificate = (x509.CertificateBuilder()
+                       .subject_name(self.name("leaf")).issuer_name(ca_certificate.subject)
+                       .public_key(key.public_key()).serial_number(x509.random_serial_number())
+                       .not_valid_before(now + datetime.timedelta(days=days[0]))
+                       .not_valid_after(now + datetime.timedelta(days=days[1]))
+                       .add_extension(x509.SubjectAlternativeName(alternatives), False)
+                       .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), False)
+                       .sign(ca_key, hashes.SHA256()))
+        self.count += 1
+        private = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                    serialization.NoEncryption())
+        return (self.save(f"leaf{self.count}.pem", self.pem(certificate)),
+                self.save(f"leaf{self.count}.key", private))
+
+
+def pattern(length):
+    return (bytes(range(251)) * (length // 251 + 1))[:length]
+
+
+class Server:
+    """Accepts connections and hands each to `handle` in a thread."""
+
+    def __init__(self, handle, context=None):
+        self.handle = handle
+        self.context = context
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen()
+        self.port = self.listener.getsockname()[1]
+        self.seen = []
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            try:
+                connection, _ = self.listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.one, args=(connection,), daemon=True).start()
+
+    def one(self, connection):
+        connection.settimeout(20)
+        try:
+            if self.context:
+                connection = self.context.wrap_socket(connection, server_side=True)
+            self.handle(self, connection)
+        except (OSError, ValueError):
+            pass
+        finally:
+            connection.close()
+
+    def close(self):
+        self.listener.close()
+
+
+def exchange(server, connection):
+    """Reads "SEND RECEIVE\\n" and SEND bytes; answers with their digest and
+    RECEIVE bytes, then says goodbye."""
+    data = b""
+    while b"\n" not in data:
+        data += connection.recv(65536)
+    line, _, data = data.partition(b"\n")
+    send, receive = map(int, line.split())
+    while len(data) < send:
+        more = connection.recv(65536)
+        if not more:
+            return
+        data += more
+    connection.sendall(hashlib.sha256(data).digest() + pattern(receive))
+    connection.unwrap()
+
+
+def context_for(leaf, maximum=None):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(*leaf)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    if maximum:
+        context.maximum_version = maximum
+    return context
+
+
+class Tls(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.TemporaryDirectory()
+        cls.pki = Pki(cls.directory.name)
+        cls.good = cls.pki.leaf()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.directory.cleanup()
+
+    def server(self, leaf=None, handle=exchange, **kwargs):
+        server = Server(handle, context_for(leaf or self.good, **kwargs))
+        self.addCleanup(server.close)
+        return server
+
+    def connect(self, port, mode="full", ca=None, host="localhost", data=b"0 5\n"):
+        return tool("tls", host, port, mode, ca or self.pki.ca_file, input=data)
+
+    def assert_works(self, result, sent=b"", receive=5):
+        self.assertEqual(result.stderr, b"")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, hashlib.sha256(sent).digest() + pattern(receive))
+
+    def assert_refused(self, result, reason):
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(reason, result.stderr.decode())
+        self.assertEqual(result.stdout, b"")
+
+    def test_data_in_both_directions(self):
+        server = self.server()
+        for send, receive in ((0, 1), (1, 0), (16384, 16384), (65000, 300000)):
+            sent = pattern(send)
+            result = self.connect(server.port, data=b"%d %d\n" % (send, receive) + sent)
+            self.assert_works(result, sent, receive)
+
+    def test_key_types(self):
+        for kind in ("p384", "2048", "4096"):
+            server = self.server(self.pki.leaf(kind=kind))
+            self.assert_works(self.connect(server.port))
+
+    def test_an_address_is_checked_against_the_certificate(self):
+        server = self.server()
+        self.assert_works(self.connect(server.port, host="127.0.0.1"))
+        named = self.server(self.pki.leaf(names=("localhost",)))
+        self.assert_refused(self.connect(named.port, host="127.0.0.1"), "does not match the host name")
+
+    def test_bad_certificates(self):
+        expired = self.server(self.pki.leaf(days=(-10, -1)))
+        early = self.server(self.pki.leaf(days=(1, 10)))
+        wrong = self.server(self.pki.leaf(names=("other.test",)))
+        unknown = self.server(self.pki.leaf(ca=(self.pki.other, self.pki.other_key)))
+        for server, reason in ((expired, "expired"), (early, "not yet valid"),
+                               (wrong, "does not match the host name"), (unknown, "not signed by a trusted authority")):
+            self.assert_refused(self.connect(server.port), reason)
+        # the system's roots do not know the test authority either
+        result = tool("tls", "localhost", self.server().port, "full", input=b"0 5\n")
+        self.assert_refused(result, "not signed by a trusted authority")
+
+    def test_verification_modes(self):
+        wrong = self.server(self.pki.leaf(names=("other.test",)))
+        self.assert_works(self.connect(wrong.port, "ca"))
+        self.assert_works(self.connect(wrong.port, "none"))
+        expired = self.server(self.pki.leaf(days=(-10, -1)))
+        self.assert_refused(self.connect(expired.port, "ca"), "expired")
+        self.assert_works(self.connect(expired.port, "none"))
+        self.assert_refused(self.connect(self.server().port, "ca", ca=self.pki.other_file), "not signed by a trusted authority")
+
+    def test_older_tls_is_refused(self):
+        server = self.server(maximum=ssl.TLSVersion.TLSv1_2)
+        self.assert_refused(self.connect(server.port), "does not support TLS 1.3")
+
+    def test_end_without_goodbye_is_an_error(self):
+        def cut(server, connection):
+            connection.recv(100)
+            connection.sendall(b"partial")
+            connection.shutdown(socket.SHUT_RDWR)  # no close_notify
+
+        server = self.server(handle=cut)
+        result = self.connect(server.port)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b"partial")
+        self.assertIn(b"without ending the TLS session", result.stderr)
+
+    def test_tampering_is_noticed(self):
+        server = self.server()
+
+        def relay(flip):
+            def handle(proxy, client):
+                upstream = socket.create_connection(("127.0.0.1", server.port))
+                self.addCleanup(upstream.close)
+
+                def forward():
+                    try:
+                        while data := client.recv(65536):
+                            upstream.sendall(data)
+                    except OSError:
+                        pass
+
+                threading.Thread(target=forward, daemon=True).start()
+                total = 0
+                while data := upstream.recv(65536):
+                    if total <= flip < total + len(data):
+                        changed = bytearray(data)
+                        changed[flip - total] ^= 1
+                        data = bytes(changed)
+                    total += len(data)
+                    client.sendall(data)
+
+            proxy = Server(handle)
+            self.addCleanup(proxy.close)
+            return proxy
+
+        # in the server's random, its key share, and inside the encrypted flight
+        for offset in (20, 100, 200, 500):
+            result = self.connect(relay(offset).port)
+            self.assertEqual(result.returncode, 1, offset)
+            self.assertEqual(result.stdout, b"", offset)
+
+    def test_not_a_tls_server(self):
+        def plain(server, connection):
+            connection.recv(4096)
+            connection.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+
+        server = Server(plain)
+        self.addCleanup(server.close)
+        self.assert_refused(self.connect(server.port), "not valid TLS 1.3")
+
+    def test_a_certificate_larger_than_a_record(self):
+        names = ["localhost"] + [f"host-{n:04}.padding.test" for n in range(1200)]
+        server = self.server(self.pki.leaf(names=names))
+        self.assert_works(self.connect(server.port))
+
+    def test_an_intermediate_authority(self):
+        key = ec.generate_private_key(ec.SECP256R1())
+        now = datetime.datetime.now(datetime.timezone.utc)
+        usage = x509.KeyUsage(True, False, False, False, False, True, True, False, False)
+        middle = (x509.CertificateBuilder()
+                  .subject_name(self.pki.name("Middle")).issuer_name(self.pki.ca.subject)
+                  .public_key(key.public_key()).serial_number(x509.random_serial_number())
+                  .not_valid_before(now - datetime.timedelta(days=2))
+                  .not_valid_after(now + datetime.timedelta(days=2))
+                  .add_extension(x509.BasicConstraints(True, 0), True)
+                  .add_extension(usage, True)
+                  .sign(self.pki.ca_key, hashes.SHA256()))
+        certificate, private = self.pki.leaf(ca=(middle, key))
+        self.assert_refused(self.connect(self.server((certificate, private)).port),
+                            "not signed by a trusted authority")
+        with open(certificate, "ab") as f:
+            f.write(self.pki.pem(middle))
+        self.assert_works(self.connect(self.server((certificate, private)).port))
+
+    def test_key_updates(self):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        server = subprocess.Popen(
+            ["openssl", "s_server", "-accept", f"127.0.0.1:{port}", "-cert", self.good[0],
+             "-key", self.good[1], "-naccept", "1"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.addCleanup(server.wait)
+        self.addCleanup(server.kill)
+        while b"ACCEPT" not in (line := server.stdout.readline()):
+            self.assertTrue(line, "s_server did not start")
+        client = subprocess.Popen([TOOL, "tls", "localhost", str(port), "full", self.pki.ca_file],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(client.kill)
+        client.stdin.write(b"ping\n")
+        client.stdin.close()
+        while b"ping" not in (line := server.stdout.readline()):
+            self.assertTrue(line, "the server saw nothing")
+        # lines that start with k or K make s_server change keys
+        for command in (b"one\n", b"k\n", b"two\n", b"K\n", b"three\n", b"K\n", b"four\n", b"Q\n"):
+            server.stdin.write(command)
+            server.stdin.flush()
+            time.sleep(0.2)
+        received = client.stdout.read()
+        # s_server quits without close_notify, which counts as a cut stream
+        self.assertIn(b"without ending the TLS session", client.stderr.read())
+        self.assertEqual(client.wait(20), 1)
+        self.assertEqual(received, b"one\ntwo\nthree\nfour\n")
+        client.stdout.close()
+        client.stderr.close()
+        log = server.communicate(timeout=20)[0]  # also closes the pipes
+        self.assertNotIn(b"error", log.lower())
+
+    def test_damaged_handshakes_never_crash(self):
+        # tool() fails the test if nettool dies from a signal
+        server = self.server()
+        source = random.Random(1)
+
+        def handle(proxy, client):
+            upstream = socket.create_connection(("127.0.0.1", server.port))
+            upstream.settimeout(5)
+            upstream.sendall(client.recv(65536))
+            reply = bytearray(upstream.recv(65536))
+            for _ in range(source.choice((1, 1, 2, 8))):
+                where = source.randrange(min(len(reply), source.choice((11, 140, len(reply)))))
+                reply[where] = source.choice((0, 0xff, reply[where] ^ 1, source.randrange(256)))
+            if source.random() < 0.2:
+                del reply[source.randrange(len(reply)):]
+            client.sendall(reply)
+            upstream.close()
+            client.shutdown(socket.SHUT_WR)
+            while client.recv(65536):
+                pass
+
+        proxy = Server(handle)
+        self.addCleanup(proxy.close)
+        for _ in range(300):
+            result = self.connect(proxy.port)
+            self.assertIn(result.returncode, (0, 1))
+
+    def openssl(self, leaf=None, *options):
+        leaf = leaf or self.good
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        process = subprocess.Popen(
+            ["openssl", "s_server", "-accept", f"127.0.0.1:{port}", "-cert", leaf[0], "-key", leaf[1],
+             "-www", *options], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+        def stop():
+            process.kill()
+            process.communicate()
+
+        self.addCleanup(stop)
+        while True:
+            line = process.stdout.readline()
+            self.assertTrue(line, "s_server did not start")
+            if b"ACCEPT" in line:
+                return port
+
+    def page(self, port, **kwargs):
+        return self.connect(port, data=b"GET / HTTP/1.0\r\n\r\n", **kwargs)
+
+    def test_each_cipher_suite(self):
+        for suite in ("TLS_CHACHA20_POLY1305_SHA256", "TLS_AES_256_GCM_SHA384"):
+            result = self.page(self.openssl(None, "-ciphersuites", suite))
+            self.assertEqual(result.stderr, b"")
+            self.assertIn(b"New, TLSv1.3, Cipher is " + suite.encode(), result.stdout)
+
+    def test_a_request_for_a_client_certificate_is_declined(self):
+        result = self.page(self.openssl(None, "-verify", "1"))
+        self.assertEqual(result.stderr, b"")
+        self.assertIn(b"no client certificate available", result.stdout)
+
+    def test_a_server_without_x25519(self):
+        result = self.page(self.openssl(None, "-groups", "P-256"))
+        self.assertEqual(result.returncode, 1)
+        self.assertRegex(result.stderr.decode(), "X25519|refused")
 
 
 if __name__ == "__main__":

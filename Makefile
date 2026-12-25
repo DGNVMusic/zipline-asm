@@ -58,6 +58,7 @@ media: build/mediatool
 	$(PYTHON) -I tests/media/test_jpeg.py build/mediatool
 	$(PYTHON) -I tests/media/test_webp.py build/mediatool
 	$(PYTHON) -I tests/media/test_jxl.py build/mediatool
+	$(PYTHON) -I tests/media/test_avif.py build/mediatool
 
 # Damaged input for every parser and decoder: none may crash. FUZZ inputs.
 FUZZ ?= 3000

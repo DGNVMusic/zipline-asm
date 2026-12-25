@@ -17,8 +17,7 @@ assembly. No libc, no libraries, only raw Linux system calls. It is a proof of c
 
 ## Status
 
-Phases 0 to 10 of [PLAN.md](PLAN.md) are done, and phase 11 except for one part: AVIF has no decoder of
-its own here, `ffmpeg` reads it. **ShareX and curl can upload and download, and there is a
+Phases 0 to 11 of [PLAN.md](PLAN.md) are done. **ShareX and curl can upload and download, and there is a
 dashboard** for files, folders, tags, short URLs, file requests, statistics, users, invites and the
 server's settings. It is rendered on the server and most of it works without JavaScript; a small script
 adds drag and drop, copy buttons, delete confirmations, uploads in chunks, choosing an avatar,
@@ -114,11 +113,10 @@ Different on purpose, or simpler:
 
 Pictures and videos:
 
-- Video thumbnails need `ffmpeg` (on `PATH`, or named by `FFMPEG_PATH`), as upstream's do.
-- AVIF is not decoded by this server: compressing one runs `ffmpeg`, and without it the original is
-  kept. What comes out has lost the AVIF's colour profile and EXIF, and of an animation only the first
-  frame is left. An AVIF with transparency, a rotation or a mirroring is kept as it is, as is one made
-  of tiles.
+- Video thumbnails need `ffmpeg` (on `PATH`, or named by `FFMPEG_PATH`), as upstream's do. Pictures
+  need no other program.
+- AVIF is read, not written, with this server's own AV1 decoder. Of an animated one only the primary
+  picture is kept. More than 8 bits become 8, and HDR pictures (PQ, HLG) are not tone mapped.
 - HEIC and JPEG XL pictures are not read, so they are not compressed. Upstream does not either.
 - JPEG XL can be written. Upstream's image library cannot, and keeps the original when asked to.
 - Compressed pictures are not byte for byte upstream's. Lossy JPEG XL files are about 1.5 to 2 times
@@ -278,7 +276,7 @@ Also needs Python 3, `binutils` and `curl`.
   compare their answers to the same requests. They need `node` and the original with its
   dependencies installed (`UPSTREAM=../zipline` by default), and are skipped otherwise.
 - The media tests need Python with Pillow, and use `exiftool`, `ffmpeg`, the libwebp tools, `cjxl`,
-  `djxl`, `avifenc`, `cjpeg` and libtiff's tools where present. `make fuzz FUZZ=40000` feeds damaged
+  `djxl`, `avifenc`, `avifdec`, `cjpeg` and libtiff's tools where present. `make fuzz FUZZ=40000` feeds damaged
   pictures to every parser and decoder.
 - The browser tests drive the dashboard in Chromium and are skipped without Playwright:
 
@@ -333,9 +331,10 @@ src/app/    routes, accounts, TOTP and WebAuthn, uploads, file serving, short UR
             worker processes
 src/web/    dashboard and file pages, HTML templates, translations, themes, stylesheets and scripts,
             highlighting, Markdown, LaTeX, HTML sanitizer, QR codes
-src/media/  metadata removal, DEFLATE, PNG, JPEG, GIF, TIFF, WebP, a JPEG XL encoder, the sandbox
-            they run in, and running ffmpeg
+src/media/  metadata removal, DEFLATE, PNG, JPEG, GIF, TIFF, WebP, a JPEG XL encoder, AVIF and AV1
+            decoders, the sandbox they run in, and running ffmpeg
 assets/     upstream's migrations, type and word lists, translations, themes and icons, embedded
+scripts/    generators for the OpenAPI file and for AV1's constant tables
 tests/      assembly unit tests, end-to-end, media, differential, database and browser tests, fuzzer,
             purity check
 ```
@@ -343,4 +342,6 @@ tests/      assembly unit tests, end-to-end, media, differential, database and b
 ## Credits
 
 Zipline is by [diced](https://github.com/diced) and contributors, under the MIT licence
-([LICENSE](LICENSE)).
+([LICENSE](LICENSE)). The AV1 decoder follows the
+[AV1 Bitstream & Decoding Process Specification](https://github.com/AOMediaCodec/av1-spec) of the
+Alliance for Open Media, and its constant tables are generated from it by `scripts/av1_tables.py`.

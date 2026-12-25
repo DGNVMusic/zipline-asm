@@ -11,6 +11,7 @@ extern gif_decode, gif_encode
 extern jpeg_decode, jpeg_encode
 extern webp_decode, webp_encode
 extern jxl_encode
+extern avif_decode
 
 section .bss align=16
 global pic
@@ -19,7 +20,7 @@ pic: resb PIC_size
 section .data.rel.ro align=8
 ; by FMT_*: decode(in, len) fills pic; encode(quality) writes the output
 decoders:
-    dq 0, jpeg_decode, png_decode, webp_decode, gif_decode, tiff_decode, 0, 0, 0
+    dq 0, jpeg_decode, png_decode, webp_decode, gif_decode, tiff_decode, 0, avif_decode, 0
 encoders:
     dq 0, jpeg_encode, png_encode, webp_encode, gif_encode, tiff_encode, jxl_encode, 0, 0
 

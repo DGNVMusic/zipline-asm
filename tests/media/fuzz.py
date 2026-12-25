@@ -90,6 +90,23 @@ def seeds(temp):
     add("avif", encoded(temp, picture(), "a.avif", "avifenc", "--min", "20", "--max", "40", "{in}", "{out}"))
     add("avif", encoded(temp, picture("RGBA"), "b.avif", "avifenc", "--min", "20", "--max", "40", "{in}", "{out}"))
     add("avif", encoded(temp, picture("RGB", (128, 64)), "c.avif", "avifenc", "--grid", "2x1", "{in}", "{out}"))
+    # the decoder's other paths: depths, subsamplings, lossless, turns, the
+    # screen tools and film grain
+    for options in (["-d", "10", "-y", "420", "-p"], ["-d", "12", "-y", "422"], ["-y", "400"], ["-l"],
+                    ["--irot", "1", "--imir", "0", "--crop", "2,2,40,28", "-y", "444"],
+                    ["-a", "tune-content=screen", "-a", "enable-intrabc=1"], ["-a", "enable-qm=1", "-a", "aq-mode=1"],
+                    ["--tilecolslog2", "1", "--tilerowslog2", "1"], ["-a", "denoise-noise-level=40"]):
+        mode = "RGBA" if "-p" in options else "RGB"
+        size = (200, 140) if "--tilecolslog2" in options else (96, 64)
+        add("avif", encoded(temp, picture(mode, size), "d.avif", "avifenc", "-s", "8", *options, "{in}", "{out}"))
+    # a slow encode reaches for loop restoration; SVT can also shrink the width
+    add("avif", encoded(temp, picture("RGB", (160, 96)), "e.avif", "avifenc", "-s", "2", "--min", "30",
+                        "--max", "50", "{in}", "{out}"))
+    if shutil.which("ffmpeg") and b"libsvtav1" in subprocess.run(["ffmpeg", "-encoders"], capture_output=True).stdout:
+        add("avif", encoded(temp, picture("RGB", (160, 96)), "f.avif", "ffmpeg", "-v", "error", "-i", "{in}",
+                            "-pix_fmt", "yuv420p", "-c:v", "libsvtav1", "-crf", "35", "-svtav1-params",
+                            "superres-mode=1:superres-kf-denom=12:superres-denom=12:enable-overlays=0",
+                            "-f", "avif", "{out}"))
     return out
 
 
@@ -158,8 +175,6 @@ def one(tool, temp, index, kind, data, seed):
     target = source + ".out"
     jobs = [("strip", source, target), ("decode", source, target),
             ("convert", source, target, str(rng.randrange(1, 8)), str(rng.randrange(0, 101)))]
-    if kind == "avif":
-        jobs.append(("avif", source))
     bad = []
     for job in jobs:
         status = subprocess.run([tool, *job], capture_output=True, timeout=200).returncode

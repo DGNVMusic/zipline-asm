@@ -29,7 +29,7 @@ extern st_urls_route, st_temp_dir, st_datasource_dir, st_return_https
 extern st_default_domain, rate_global
 extern fr_on, fr_id, fr_folder, fr_options, fr_info, fr_load, fr_hold, fr_takes, fr_room, fr_tag
 extern utf8_valid, st_chunks_enabled, client_address
-extern image_compress, image_strip, ff_error, ff_error_len
+extern image_compress, image_strip
 extern st_remove_gps, st_files_default_compression_format
 extern st_features_thumbnails_instantaneous, thumbnails_request
 extern partial_hash, partial_claim, partial_begin, partial_claimed, partial_length, partial_chunks
@@ -77,7 +77,6 @@ LSTR x_jpg, ".jpg"
 LSTR x_png, ".png"
 LSTR x_webp, ".webp"
 LSTR x_jxl, ".jxl"
-LSTR k_error_ffmpeg, "ffmpeg"
 LSTR msg_orphan, "could not remove the record of a file that was not stored"
 LSTR msg_store, "could not store the file"
 LSTR k_name, "name"
@@ -1957,14 +1956,6 @@ process_images:
     lea rdi, [msg_compress]
     mov esi, msg_compress_len
     call log_msg
-    mov rcx, [ff_error_len]
-    test rcx, rcx
-    jz .logged
-    lea rdi, [k_error_ffmpeg]
-    mov esi, k_error_ffmpeg_len
-    mov rdx, [ff_error]
-    call log_kv
-.logged:
     call log_end
 
 .strip:

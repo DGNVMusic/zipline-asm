@@ -184,7 +184,7 @@ class Compression(Media):
             with open(target, "rb") as f:
                 return f.read()
 
-    @unittest.skipUnless(FFMPEG and AVIFENC, "needs ffmpeg and avifenc")
+    @unittest.skipUnless(AVIFENC, "needs avifenc")
     def test_avif_input(self):
         data = self.avif(png())
         for kind, magic in (("jpg", b"\xff\xd8\xff"), ("png", b"\x89PNG"), ("webp", b"RIFF"), ("jxl", b"")):
@@ -197,15 +197,23 @@ class Compression(Media):
                 self.assertEqual(struct.unpack(">II", stored[16:24]), (64, 48))
         self.assertEqual(os.listdir(self.app.temp), [], "temporary files left behind")
 
-    @unittest.skipUnless(FFMPEG and AVIFENC, "needs ffmpeg and avifenc")
-    def test_transparent_avif_is_kept(self):
+    @unittest.skipUnless(AVIFENC, "needs avifenc")
+    def test_transparent_avif(self):
         def chunk(kind, data):
             return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
         rows = b"".join(b"\0" + bytes(v for x in range(32) for v in (200, 20, 20, x * 8)) for _ in range(32))
         source = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 32, 32, 8, 6, 0, 0, 0))
                   + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
-        self.keeps("p.avif", "image/avif", self.avif(source))
+        file = self.upload("p.avif", "image/avif", self.avif(source), x_zipline_image_compression_percent="80",
+                           x_zipline_image_compression_type="webp")
+        self.assertIn("compressed", file)
+        stored = self.raw(file["name"])
+        self.assertTrue(stored.startswith(b"RIFF"), stored[:8])
+        self.assertTrue(b"ALPH" in stored or b"VP8L" in stored, "the transparency is gone")
+
+    def test_broken_avif_is_kept(self):
+        self.keeps("p.avif", "image/avif", struct.pack(">I", 20) + b"ftypavif" + bytes(8) + bytes(range(200)))
 
     def test_broken_picture_is_kept(self):
         data = b"\x89PNG\r\n\x1a\n" + bytes(range(200))

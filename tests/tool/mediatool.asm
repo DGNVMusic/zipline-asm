@@ -2,7 +2,6 @@
 ;   mediatool strip IN OUT          takes the metadata out
 ;   mediatool sniff IN              prints the format number
 ;   mediatool decode IN OUT         the picture as decode_job writes it
-;   mediatool avif IN               exits 1 if ffmpeg would lose some of it
 ;   mediatool convert IN OUT FORMAT QUALITY   FORMAT as FMT_*
 ; Prints the job's flags. Exit status: the MEDIA_* of the job.
 ; IN ends where an unmapped page begins, so reading past it is a crash.
@@ -11,7 +10,7 @@
 %include "media.inc"
 
 extern media_run, media_release, media_out, media_out_len, media_flags
-extern avif_beyond_ffmpeg, m_sniff, strip_job, decode_job, convert_job, read_file, write_all, fmt_u64
+extern m_sniff, strip_job, decode_job, convert_job, read_file, write_all, fmt_u64
 
 %define IN_MAX (256 << 20)
 %define MAP_NORESERVE 0x4000
@@ -25,7 +24,6 @@ number:   resb 32
 section .rodata
 cmd_strip: db "strip", 0
 cmd_sniff: db "sniff", 0
-cmd_avif: db "avif", 0
 cmd_decode: db "decode", 0
 cmd_convert: db "convert", 0
 
@@ -175,16 +173,6 @@ _start:
     xor edi, edi
     jmp .exit
 .not_sniff:
-    mov rdi, r14
-    lea rsi, [cmd_avif]
-    call is_command
-    jne .not_avif
-    mov rdi, [input]
-    mov rsi, [in_len]
-    call avif_beyond_ffmpeg
-    mov edi, eax
-    jmp .exit
-.not_avif:
     cmp qword [r15], 4
     jb fail
     xor ecx, ecx

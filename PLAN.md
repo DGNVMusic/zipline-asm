@@ -156,19 +156,20 @@ The known differences are listed in the README.
 
 ### Phase 11 status (2026-12-25)
 
-**Not complete: AVIF input has no decoder of its own.** The plan was an ISOBMFF parser and an AV1
-intra decoder in assembly; neither was written, and `ffmpeg` turns an AVIF into a PNG before it is
-compressed. A bit-exact AV1 decoder is larger than all the other codecs of this phase together.
-
-Done: metadata removal from JPEG, PNG, WebP, GIF, TIFF, AVIF, HEIC and JPEG XL containers; video
+Done. Metadata removal from JPEG, PNG, WebP, GIF, TIFF, AVIF, HEIC and JPEG XL containers; video
 thumbnails through `ffmpeg`; DEFLATE, PNG, TIFF, GIF, JPEG and WebP (lossless and lossy), read and
-written; and a JPEG XL encoder. Uploads are compressed with these, and `ffmpeg` is left with AVIF
-input and video. The media tests compare the codecs with Pillow (libjpeg, libwebp, libtiff), libjxl
-and `ffmpeg`, and `make fuzz` found no crash in the parsers and decoders.
+written; a JPEG XL encoder; and AVIF input, with an ISOBMFF parser and an AV1 decoder for still
+pictures (all block sizes and tools of intra frames, the post filters and film grain). Uploads are
+compressed with these, and `ffmpeg` is left with video. The media tests compare the codecs with
+Pillow (libjpeg, libwebp, libtiff), libjxl, libavif and `ffmpeg`; the AV1 planes were also compared
+with libaom's on random encodes from libaom, SVT-AV1 and rav1e, which is not part of the test suite.
+`make fuzz` found no crash in the parsers and decoders.
 
 Short of the plan's wording:
 
 - WebP has no VP8 inter prediction, as WebP files hold only key frames.
+- AV1 has no inter prediction either: an AVIF still picture is an intra frame, and of an animated one
+  only the primary picture is read.
 - There is no JPEG XL decoder: nothing Zipline does reads one.
 - The JPEG XL encoder is simple (one block size, one quantisation value), so its lossy files are
   about 1.5 to 2 times libjxl's.

@@ -1,0 +1,9 @@
+{"version": 2, "width": 60, "height": 8, "title": "sample", "idle_time_limit": 1}
+[0.1, "o", "$ "]
+[0.3, "o", "echo hello\r\n"]
+[0.5, "o", "\u001b[1;32mhello\u001b[0m world\r\n"]
+[0.7, "o", "progress 10%\rprogress 100%\r\n"]
+[9.0, "o", "\u001b[2J\u001b[H"]
+[9.2, "o", "\u001b[31mred\u001b[0m \u001b[38;5;33mblue\u001b[0m \u001b[38;2;1;200;3mgreen\u001b[0m\r\n"]
+[9.4, "o", "box \u001b(0lqqk\u001b(B and \u001b[7minverse\u001b[27m\r\n"]
+[9.6, "o", "abcdef\u001b[3D\u001b[KXY\r\n\u001b]0;a title\u0007$ done"]

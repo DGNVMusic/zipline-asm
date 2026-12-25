@@ -362,7 +362,12 @@ class Files(Base):
         r = self.check(self.app.post(f"/view/{name}", body=b"password=nope", headers=form), 403)
         self.assertIn(b"Incorrect password", r.body)
         r = self.check(self.app.post(f"/view/{name}", body=b"password=hunter2", headers=form), 303)
-        self.assertEqual(self.check(self.app.get(r.headers["location"]), 200).body, b"secret")
+        where = r.headers["location"]
+        self.assertTrue(where.startswith(f"/view/{name}?token="), where)
+        page = self.check(self.app.get(where), 200)
+        self.assertIn(f"/raw/{name}?token=".encode(), page.body)
+        raw = where.replace("/view/", "/raw/")
+        self.assertEqual(self.check(self.app.get(raw), 200).body, b"secret")
 
     def test_view_page_escapes_the_name(self):
         headers = {"x-zipline-filename": urllib.parse.quote('<img src=x onerror="1">'), "x-zipline-password": "p"}
@@ -575,7 +580,7 @@ class Urls(Base):
                           x_zipline_max_views="2").json
         r = self.check(self.app.get(f"/go/{url['code']}"), 302)
         self.assertEqual(r.headers["location"], f"/view/url/{url['id']}")
-        self.assertIn(b'type="password"', self.check(self.app.get(r.headers["location"]), 200).body)
+        self.assertIn(b'type="password"', self.check(self.app.get(r.headers["location"]), 403).body)
         refused = error(9002, "Not found", 404)
         api = f"/api/user/urls/{url['code']}/password"
         self.check(self.app.post(api, json_body={"password": "no"}), 404, refused)
@@ -587,6 +592,13 @@ class Urls(Base):
         self.check(self.app.get(r.headers["location"]), 302)
         self.check(self.app.get(r.headers["location"]), 404)
         self.assertEqual(self.app.sql(f"""SELECT count(*) FROM "Url" WHERE "id" = '{url["id"]}'"""), "0")
+
+    def test_view_page_of_a_url(self):
+        url = self.create({"destination": "https://example.com/once"}, x_zipline_max_views="1").json
+        r = self.check(self.app.get(f"/view/url/{url['code']}"), 301)
+        self.assertEqual(r.headers["location"], "https://example.com/once")
+        self.assertEqual(self.app.get(f"/view/url/{url['code']}").status, 404)
+        self.check(self.app.get("/view/url/nothing"), 404)
 
     def test_discord_crawler_and_plain_reply(self):
         r = self.create({"destination": "https://example.com", "discordPreviewMode": "none"},

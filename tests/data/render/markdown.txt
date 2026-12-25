@@ -1,0 +1,230 @@
+# Title *em* `c`
+%%
+Setext
+===
+Sub
+---
+%%
+a **b** __c__ _d_ *e* ***f*** ~~g~~ ==h==
+%%
+line one
+line two
+
+new  
+hard\
+break
+%%
+> quote
+> more
+
+> > nested
+%%
+> [!NOTE]
+> alert
+%%
+- a
+- b
+  - c
+
+1. one
+2. two
+%%
+3. three
+4. four
+%%
+- [ ] todo
+- [x] done
+%%
+- loose
+
+- items
+%%
+```js
+const a = "<b>";
+```
+%%
+    indented
+    code
+%%
+~~~
+plain
+~~~
+%%
+| a | b |
+|:--|--:|
+| 1 | 2 |
+%%
+---
+***
+___
+%%
+[link](http://a.com "T") ![img](/x.png "I") <http://auto.com> www.bare.com http://bare.com/x?a=1&b=2 me@x.com
+%%
+[ref][r] [r]
+
+[r]: http://r.com "R"
+%%
+foot[^1]
+
+[^1]: note text
+%%
+<div>raw</div> <b>x</b> <!-- c --> &amp; &copy; &#65; & < >
+%%
+[x](javascript:alert(1)) [y](vbscript:a) [z](data:text/html,x) ![d](data:image/png;base64,AA)
+%%
+\*not\* \# no
+%%
+a_b_c snake_case_here
+%%
+**bold _nested_ bold**
+%%
+* * *
+%%
+Term
+: def
+%%
+# A
+# A
+%%
+## Hello, World! 2
+%%
+`` a ` b ``
+%%
+text ![a *b*](u) [a *b*](u)
+%%
+- item
+
+      code in list
+
+- next
+%%
+1) paren
+%%
+x<br>y
+%%
+http://a.com/(paren)
+%%
+a  *b  c* d
+%%
+*a **b** c*
+%%
+**a *b***
+%%
+foo*bar*baz
+%%
+foo_bar_
+%%
+5 * 3 * 2
+%%
+* a
+
+  para
+* b
+%%
+- a
+
+- b
+
+after
+%%
+- a
+lazy
+%%
+> a
+lazy
+%%
+# h #
+%%
+#nospace
+%%
+    	tab
+%%
+- a
+  ```
+  x
+  ```
+- b
+%%
+| a |
+|---|
+| `x|y` |
+%%
+a | b
+--|--
+1 | 2
+%%
+![](u.png)
+%%
+[![img](i.png)](h.html)
+%%
+<a@b.com>
+%%
+see (http://x.com).
+%%
+[t](<a b>)
+%%
+[t](a(b)c)
+%%
+[t]( /u  'T' )
+%%
+x
+- list
+%%
+x
+# head
+%%
+x
+> q
+%%
+1. a
+
+   b
+
+2. c
+%%
+* [ ] a
+
+* [x] b
+%%
+text
+```
+code
+```
+text
+%%
+```
+unclosed
+%%
+a\
+
+%%
+H<sub>2</sub>O
+%%
+&nbsp;&mdash;&#x41;&bogus;
+%%
+![x](javascript:1)
+%%
+[x](JaVaScRiPt:1)
+%%
+[x](  javascript:1)
+%%
+[x](java&#115;cript:1)
+%%
+***a*** **_b_** _**c**_
+%%
+~~a *b*~~
+%%
+- - a
+%%
+* a
+  * b
+    * c
+  * d
+* e
+%%
+10. ten
+11. eleven
+%%
++ plus
+%%
+Visit https://a.b/c_d_e and ftp://x.y

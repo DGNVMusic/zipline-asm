@@ -1,0 +1,6 @@
+# compose
+services:
+  web:
+    image: "ghcr.io/example/app:latest"
+    ports: ['3000:3000']
+    restart: unless-stopped  # always

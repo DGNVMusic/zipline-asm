@@ -1,0 +1,111 @@
+plain text, no tags: a < b & c > d
+%%
+<p>Hello <b>bold</b> and <i>italic</i></p>
+%%
+<p>one<p>two</p>
+%%
+<a href="https://example.com/?a=1&amp;b=2" title="x &quot;y&quot;">link</a>
+%%
+<a href="/relative/path#frag">r</a> <a href="mailto:a@example.com">m</a> <a href="tel:+1">t</a>
+%%
+<a href="javascript:alert(1)">bad</a>
+%%
+<a href="JaVaScRiPt:alert(1)">bad</a> <a href=" javascript:alert(1)">bad</a>
+%%
+<a href="java&#x09;script:alert(1)">bad</a> <a href="&#106;avascript:alert(1)">bad</a> <a href="javascript&#58;x">bad</a>
+%%
+<a href="vbscript:x">v</a> <a href="data:text/html,<script>alert(1)</script>">d</a>
+%%
+<img src="data:image/png;base64,iVBORw0KGgo=" alt="dot">
+%%
+<img src="x" onerror="alert(1)" onload=alert(2)>
+%%
+<img src=https://example.com/a.png width=10 height="10" loading=lazy>
+%%
+<div onclick="alert(1)" class="a b" id="content" style="color: red; text-align:center">styled</div>
+%%
+<p>before</p><script>alert(1)</script><p>after</p>
+%%
+<p>x</p><style>.a { color: red }</style><p class="a">y</p>
+%%
+<style>.a { color: red }</style><p class="a">leading sheet</p>
+%%
+<p>x</p><style></style><img src=x onerror=alert(1)></p>
+%%
+<p>a</p><iframe src="https://example.com">inner</iframe><p>b</p>
+%%
+<p>a</p><object data="x.swf"><p>in object</p></object><embed src=x>
+%%
+<p>a</p><svg><script>alert(1)</script><circle r=1 /></svg><p>b</p>
+%%
+<p>a</p><math><mtext><img src=x onerror=alert(1)></mtext></math><p>b</p>
+%%
+<p>a</p><svg/><b>kept</b>
+%%
+<form action="https://example.com/x" method=post><input type=text name=q value="v"><button>Go</button></form>
+%%
+<form action="javascript:alert(1)"><button formaction="javascript:alert(1)">b</button></form>
+%%
+<table><thead><tr><th colspan=2>h</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table>
+%%
+<ul><li>one<li>two</ul><ol start="3"><li>three</li></ol>
+%%
+<details open><summary>more</summary>hidden <mark>text</mark></details>
+%%
+<video controls autoplay muted loop poster="/p.png"><source src="/v.mp4" type="video/mp4"><track kind=captions src="/c.vtt"></video>
+%%
+<audio controls src="https://example.com/a.mp3"></audio>
+%%
+<p>a<!-- comment <img src=x onerror=alert(1)> -->b</p>
+%%
+<p>a<!-->b</p>
+%%
+<textarea></p><img src=x onerror=alert(1)></textarea>
+%%
+<p data-x="1" aria-label="l" tabindex="0" hidden>data and aria</p>
+%%
+<marquee>m</marquee> <center>c</center> <font color="#f00" size=3>f</font>
+%%
+<custom-element attr=1><b>inside unknown</b></custom-element>
+%%
+<a href='single "quoted"'>q</a> <a title='<b>'>lt</a>
+%%
+<meta http-equiv="refresh" content="0;url=https://example.com"><base href="https://example.com/"><link rel=stylesheet href=x.css><p>p</p>
+%%
+<p>a</br>b<br/>c<hr></p>
+%%
+<p>&lt;not a tag&gt; &amp; &copy; &#x41; &nbsp;&unknown; & alone</p>
+%%
+<a href="https://example.com" target="_blank" rel="noopener">t</a>
+%%
+<div><span>unclosed
+%%
+</div></div><p>stray end tags</p></span>
+%%
+<h1>Title</h1><h2>Sub</h2><blockquote cite="https://example.com">q</blockquote><pre><code>if (a &lt; b) {}</code></pre>
+%%
+<img name="getElementById" src="/a.png"><form name="createElement"></form>
+%%
+<x/onclick=alert(1)>x</x><img/src=x/onerror=alert(1)>
+%%
+<a href="  https://example.com/with space  ">s</a>
+%%
+<select><option value=1 selected>one</option><option>two</option></select>
+%%
+<ul><li>a<li>b<ul><li>c</ul></ul>
+%%
+<dl><dt>t<dd>d<dt>u</dl>
+%%
+<table><tr><td>1<td>2<tr><td>3</table>
+%%
+<p>a<div>b</div>c</p>
+%%
+<a href="/1">a<a href="/2">b</a>
+%%
+<h1>a<h2>b</h2>
+%%
+<select><option>1<option>2<optgroup label=g><option>3</select>
+%%
+<div><select><div>x</div><b>y</b></select></div><p>z</p>
+%%
+<p>a<p>b<ul><li>c</li></ul>

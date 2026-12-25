@@ -18,6 +18,7 @@ extern page_upload_text, page_urls, page_url, page_url_delete, page_settings
 extern page_settings_profile, page_settings_token, page_settings_sessions, page_settings_oauth
 extern page_settings_appearance, page_uploader, page_settings_mfa
 extern st_css, st_js, st_theme_css, st_manifest, st_icon
+extern st_view_css, st_view_js
 extern db_ping, db_arena_ready, db_exec, db_q, db_params, cfg_db_enabled
 extern st_healthcheck, st_robots, st_files_route, st_urls_route
 extern api_setup_get, api_setup_post, api_login, api_logout, api_user_get
@@ -31,7 +32,7 @@ extern api_requests_list, api_requests_create, api_requests_patch, api_requests_
 extern api_request_public, api_request_password
 extern api_request_export, api_request_public_export
 extern page_request, st_file_requests_route
-extern raw_serve, files_route, view_file, view_url
+extern raw_serve, files_route, view_file, view_url, oembed
 extern api_folders_list, api_folders_create, api_folder_get, api_folder_put
 extern api_folder_patch, api_folder_delete
 extern api_tags_list, api_tags_create, api_tag_get, api_tag_patch, api_tag_delete
@@ -229,6 +230,9 @@ table:
     ROUTE M_GET,    "/assets/app.css",             st_css
     ROUTE M_GET,    "/assets/app.js",              st_js
     ROUTE M_GET,    "/assets/theme.css",           st_theme_css
+    ROUTE M_GET,    "/assets/view.css",            st_view_css
+    ROUTE M_GET,    "/assets/view.js",             st_view_js
+    ROUTE M_GET,    "/oembed",                     oembed
     ROUTE M_GET,    "/manifest.json",              st_manifest
     ROUTE M_GET,    "/favicon.ico",                st_icon
     ROUTE M_GET,    "/favicon-16x16.png",          st_icon

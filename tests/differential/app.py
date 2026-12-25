@@ -36,6 +36,7 @@ from webhooks import ENV as HOOKS, webhooks  # noqa: E402
 from oauth import Provider, env as oauth_env, oauth
 from s3 import env as s3_env, s3
 from mfa import ENV as MFA, mfa, mfa_off
+from views import view_pages
 
 BINARY = os.path.abspath(sys.argv[1])
 UPSTREAM = os.path.abspath(sys.argv[2])
@@ -413,6 +414,7 @@ def scenario(d):
 
     file_management(d)
     features(d, upload, remember)
+    view_pages(d)
 
     # sessions, tokens, logout
     d.check("sessions", "GET", "/api/user/sessions", headers=cookie, compare_body=False)

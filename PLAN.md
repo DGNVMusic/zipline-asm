@@ -143,6 +143,17 @@ give `@simplewebauthn/server`'s verdict on the specification's test vectors, on 
 and on damaged copies of both, and the routes are compared with upstream on the same requests. The
 known differences are listed in the README.
 
+### Phase 10 status (2026-12-25)
+
+Done. The sample files in `tests/data/render/` render in Chromium (`tests/browser/test_browser.py`,
+`ViewPages`): highlighted code, Markdown, LaTeX as MathML, an asciicast played, media and PDF
+previews, and the owner's text. `tests/differential/render.cjs` compares the LaTeX converter with
+KaTeX, the Markdown renderer with `markdown-to-jsx`, the highlighter with Shiki and the sanitizer with
+DOMPurify, and fuzzes the sanitizer. The embed tags and statuses of the view pages are compared with
+upstream's on the same files. No link has been posted in Discord itself, so how Discord draws the
+embeds, and whether it reads the added oEmbed reply, is untried. Component layouts are not rendered.
+The known differences are listed in the README.
+
 Notes on specific phases:
 
 - **JavaScript:** a few things cannot work without it in a browser (passkeys, chunked uploads,

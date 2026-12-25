@@ -13,6 +13,7 @@ import base64
 import hashlib
 import hmac
 import io
+import math
 import os
 import re
 import struct
@@ -20,6 +21,7 @@ import sys
 import time
 import unittest
 import urllib.parse
+import wave
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "database"))
@@ -43,6 +45,7 @@ PIXEL = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
 )
 SHOTS = os.environ.get("ZIPLINE_SCREENSHOTS")
+SAMPLES = os.path.join(HERE, "..", "data", "render")
 
 
 def upload(name, data, kind="text/plain"):
@@ -297,6 +300,254 @@ class Dashboard(Pages):
             width = page.evaluate("document.documentElement.scrollWidth")
             self.assertLessEqual(width, 360, path + " scrolls sideways")
         self.shot("narrow")
+
+
+def sample(name):
+    with open(os.path.join(SAMPLES, name), "rb") as file:
+        return file.read().replace(b"\r\n", b"\n")
+
+
+def wav():
+    """Half a second of a 440 Hz tone."""
+    out = io.BytesIO()
+    with wave.open(out, "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(8000)
+        audio.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(i * 440 * math.tau / 8000)))
+                                   for i in range(4000)))
+    return out.getvalue()
+
+
+PDF = (b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+       b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n")
+
+
+class ViewPages(Pages):
+    """/view/:id for a sample of each kind of file."""
+
+    @classmethod
+    def start(cls):
+        # a worker serves one connection at a time, and a browser keeps several open
+        cls.app = App(workers=16)
+        cls.url = f"http://127.0.0.1:{cls.app.port}"
+
+    def upload(self, name, data, kind="text/plain", **headers):
+        r = self.page.request.post(
+            "/api/upload", multipart={"file": upload(name, data, kind)},
+            headers={"x-zipline-format": "name", **{f"x-zipline-{k.replace('_', '-')}": v for k, v in headers.items()}},
+        )
+        self.assertEqual(r.status, 200, r.text())
+        return r.json()["files"][0]["name"]
+
+    def view(self, name, data, kind="text/plain", **headers):
+        name = self.upload(name, data, kind, **headers)
+        response = self.page.goto("/view/" + urllib.parse.quote(name))
+        self.assertEqual(response.status, 200)
+        self.assertIn("script-src 'nonce-", response.headers["content-security-policy"])
+        return name
+
+    def views(self, name):
+        return int(self.app.sql(f"""SELECT "views" FROM "File" WHERE "name" = '{name}'"""))
+
+    def view_settings(self, **view):
+        r = self.page.request.patch("/api/user", data={"view": view})
+        self.assertEqual(r.status, 200, r.text())
+
+    def colour(self, selector):
+        return self.page.locator(selector).first.evaluate("e => getComputedStyle(e).color")
+
+    def test_source_files(self):
+        page = self.page
+        for name in ("sample.py", "sample.js", "sample.c", "sample.rs", "sample.go", "sample.sh", "sample.sql",
+                     "sample.html", "sample.css", "sample.yaml", "sample.json", "sample.rb", "sample.java",
+                     "sample.toml", "sample.lua", "sample.php"):
+            with self.subTest(name):
+                data = sample(name)
+                stored = self.view(name, data)
+                lines = page.locator(".code .line")
+                expect(lines).to_have_count(data.count(b"\n") + 1)
+                expect(lines.last).to_be_attached()
+                self.assertEqual(page.locator(".code code").text_content().encode(), data)
+                # something is coloured
+                self.assertNotEqual(self.colour(".code code span.line span"), self.colour(".code .line"))
+                # one row for each line, in order
+                tops = lines.evaluate_all("all => all.map(e => e.getBoundingClientRect().top)")
+                self.assertEqual(tops, sorted(set(tops)))
+                self.assertEqual(self.views(stored), 1)
+        self.shot("view-source")
+        page.click(".code button.copy")
+        expect(page.locator(".code button.copy")).to_have_text("Copied")
+        self.assertEqual(page.evaluate("navigator.clipboard.readText()").encode(), sample("sample.php"))
+        self.assertTrue(page.locator("a:has-text('Download file')").get_attribute("href").endswith("?download=true"))
+
+    def test_long_text_is_folded(self):
+        page = self.page
+        # not one of the code extensions: a code page shows every line
+        self.view("long.out", "".join(f"line {i}\n" for i in range(1, 121)).encode(), "text/plain")
+        expect(page.locator(".code .line").nth(49)).to_be_visible()
+        expect(page.locator(".code .line").nth(50)).to_be_hidden()
+        page.check(".showmore input")
+        expect(page.locator(".code .line").nth(119)).to_be_visible()
+
+    def test_markdown(self):
+        page = self.page
+        self.view("sample.md", sample("sample.md"), "text/markdown")
+        rendered = page.locator(".rendered.markdown")
+        expect(rendered.locator("h1")).to_have_text("Sample document")
+        expect(rendered.locator("table tbody tr")).to_have_count(2)
+        expect(rendered.locator(".code .line span").first).to_be_visible()
+        expect(rendered.locator("a[href='https://example.com']")).to_have_attribute("target", "_blank")
+        expect(page.locator(".source")).to_be_hidden()
+        self.shot("view-markdown")
+        page.click("text=Hide rendered version")
+        expect(rendered).to_be_hidden()
+        expect(page.locator(".source .code")).to_be_visible()
+        page.click("text=Show rendered version")
+        expect(rendered).to_be_visible()
+
+    def test_latex(self):
+        page = self.page
+        self.view("sample.tex", sample("sample.tex"), "text/x-tex")
+        math_element = page.locator(".rendered.tex math")
+        expect(math_element).to_be_visible()
+        expect(page.locator(".rendered.tex .error")).to_have_count(0)
+        # Chromium lays MathML out: an aligned display is wide and several rows high
+        box = math_element.bounding_box()
+        self.assertGreater(box["width"], 200)
+        self.assertGreater(box["height"], 80)
+        rows = math_element.locator("mtr").evaluate_all("all => all.map(e => e.getBoundingClientRect().top)")
+        self.assertGreater(len(set(rows)), 3)
+        self.shot("view-latex")
+        page.click("text=Hide rendered version")
+        expect(page.locator(".source .code")).to_contain_text("\\begin{aligned}")
+
+        self.view("wrong.tex", b"\\frac{1}", "text/x-tex")
+        expect(page.locator(".rendered.tex .error")).to_contain_text("KaTeX error")
+
+    def test_asciinema(self):
+        page = self.page
+        self.view("sample.cast", sample("sample.cast"), "application/x-asciicast")
+        screen = page.locator(".cast .screen")
+        expect(page.locator(".cast button")).to_have_text("Play")
+
+        def seek(seconds):
+            page.locator(".cast input[type=range]").evaluate(
+                "(e, value) => { e.value = value; e.dispatchEvent(new Event('input')); }", round(seconds * 100))
+            return [line.rstrip() for line in screen.text_content().split("\n")]
+
+        self.assertEqual(seek(0.6)[:3], ["$ echo hello", "hello world", ""])
+        self.assertEqual(seek(0.8)[2], "progress 100%")
+        # the quiet seconds are cut to one
+        expect(page.locator(".cast .time")).to_contain_text("/ 0:02")
+        self.assertEqual(seek(60)[:6], ["red blue green", "box \u250c\u2500\u2500\u2510 and inverse",
+                                        "abcXY", "$ done", "", ""])
+        colours = screen.locator("span").evaluate_all(
+            "all => all.map(e => [e.textContent.trim(), e.style.color]).filter(a => a[0])")
+        self.assertIn(["red", "rgb(205, 49, 49)"], colours)
+        self.assertIn(["blue", "rgb(0, 135, 255)"], colours)
+        self.assertIn(["green", "rgb(1, 200, 3)"], colours)
+        self.shot("view-cast")
+        seek(0)
+        page.click(".cast button")
+        expect(page.locator(".cast button")).to_have_text("Pause")
+        expect(screen).to_contain_text("$ done")  # it played to the end
+        expect(page.locator(".cast button")).to_have_text("Play")
+
+    def test_media(self):
+        page = self.page
+        self.view("pixel.png", PIXEL, "image/png")
+        self.assert_image_loads(".preview img")
+
+        self.view("tone.wav", wav(), "audio/wav")
+        page.wait_for_function("document.querySelector('audio').duration > 0.4")
+
+        # a short recording of a canvas, made by the browser itself
+        clip = page.evaluate("""async () => {
+            const canvas = Object.assign(document.createElement('canvas'), {width: 64, height: 48});
+            const paint = canvas.getContext('2d');
+            const recorder = new MediaRecorder(canvas.captureStream(30), {mimeType: 'video/webm'});
+            const parts = [];
+            recorder.ondataavailable = (e) => parts.push(e.data);
+            recorder.start();
+            for (let i = 0; i < 20; i++) {
+                paint.fillStyle = i % 2 ? '#c00' : '#00c';
+                paint.fillRect(0, 0, 64, 48);
+                await new Promise((done) => setTimeout(done, 20));
+            }
+            await new Promise((done) => { recorder.onstop = done; recorder.stop(); });
+            const bytes = new Uint8Array(await new Blob(parts).arrayBuffer());
+            return btoa(String.fromCharCode(...bytes));
+        }""")
+        self.view("clip.webm", base64.b64decode(clip), "video/webm")
+        page.wait_for_function("document.querySelector('video').videoWidth === 64")
+
+        name = self.view("page.pdf", PDF, "application/pdf")
+        expect(page.locator(".preview iframe")).to_have_attribute("src", f"/raw/{name}#view=FitH")
+
+        name = self.view("data.bin", b"\x00\x01", "application/octet-stream")
+        expect(page.locator(".preview a")).to_have_text(f"Click to view file {name} in a new tab")
+        self.assertEqual(self.views(name), 0)
+
+    def test_owners_text_and_embeds(self):
+        page = self.page
+        self.view_settings(
+            enabled=True, embed=True, align="center", showMimetype=True,
+            embedTitle="{file.name} by {user.username}", embedDescription="{file.size::bytes} \"&\" <b>",
+            embedSiteName="Site", embedColor="#ff0000",
+            content="<h2 onclick=alert(1)>{file.name}</h2><script>window.ran = 1</script>"
+                    "<img src=x onerror=\"window.ran = 2\"><a href=\"javascript:alert(1)\">a</a>"
+                    "<a href=\"{link.raw}\">raw</a>",
+        )
+        try:
+            name = self.view("shown.png", PIXEL, "image/png")
+            content = page.locator(".user-content")
+            expect(content.locator("h2")).to_have_text(name)
+            expect(content).to_have_css("text-align", "center")
+            expect(content.locator("a", has_text="raw")).to_have_attribute("href", f"{self.url}/raw/{name}")
+            self.assertIsNone(page.evaluate("window.ran"))
+            self.assertEqual(content.locator("script, [onclick], [onerror], [href^=javascript]").count(), 0)
+
+            def meta(key):
+                return page.locator(f"meta[property='{key}'], meta[name='{key}']").first.get_attribute("content")
+
+            self.assertEqual(meta("og:title"), f"{name} by {USERNAME}")
+            self.assertEqual(meta("og:description"), f'{len(PIXEL)} B "&" <b>')
+            self.assertEqual(meta("og:site_name"), "Site")
+            self.assertEqual(meta("theme-color"), "#ff0000")
+            self.assertEqual(meta("og:image"), f"{self.url}/raw/{name}")
+            self.assertEqual(meta("twitter:card"), "summary_large_image")
+            self.assertEqual(meta("og:url"), f"{self.url}/view/{name}")
+            self.shot("view-image")
+
+            link = page.locator("link[type='application/json+oembed']").get_attribute("href")
+            r = page.request.get(link)
+            self.assertEqual(r.status, 200, r.text())
+            self.assertEqual(r.json(), {"version": "1.0", "type": "link", "title": f"{name} by {USERNAME}",
+                                        "provider_name": "Site", "provider_url": self.url})
+
+            # a protected file tells nothing until the password is given
+            hidden = self.upload("hidden.txt", b"the secret text", password="hunter2")
+            page.goto(f"/view/{hidden}")
+            expect(page).to_have_title("Password Protected")
+            self.assertNotIn("the secret text", page.content())
+            self.assertEqual(page.locator("meta[property^='og:']").count(), 0)
+            self.assertEqual(page.request.get(f"/oembed?url={urllib.parse.quote(self.url + '/view/' + hidden)}")
+                             .status, 404)
+            page.fill("[name=password]", "hunter2")
+            page.click("button")
+            expect(page.locator(".code code")).to_have_text("the secret text")
+            self.assertEqual(self.views(hidden), 1)
+        finally:
+            self.view_settings(enabled=False, embed=False, content="", showMimetype=False)
+
+    def test_gone_and_view_limits(self):
+        page = self.page
+        name = self.upload("once.txt", b"only once", max_views="1")
+        self.assertEqual(page.goto(f"/view/{name}").status, 200)
+        expect(page.locator(".code code")).to_have_text("only once")
+        self.assertEqual(page.request.get(f"/view/{name}").status, 404)
+        self.assertEqual(page.request.get("/view/nothing.txt").status, 404)
 
 
 def totp(secret, offset=0):

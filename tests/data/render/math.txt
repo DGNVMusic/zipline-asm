@@ -1,0 +1,315 @@
+x
+%%
+ab+12.5
+%%
+x^2
+%%
+x_i^2
+%%
+x^{n+1}
+%%
+{ab}
+%%
+{a}
+%%
+a{}b
+%%
+\alpha\Gamma\varepsilon\partial\infty\nabla
+%%
+\frac{a+b}{c}
+%%
+\dfrac12
+%%
+\sqrt{x}
+%%
+\sqrt[3]{x+1}
+%%
+\sum_{i=0}^n i
+%%
+\int_0^\infty e^{-x}\,dx
+%%
+\lim_{x\to 0} \sin x
+%%
+\left( \frac{1}{2} \right)
+%%
+\left\{ x \right.
+%%
+(a)[b]|c|\{d\}
+%%
+\text{if } x > 0
+%%
+\mathrm{dx} \mathbf{v} \mathbb{R} \mathcal{L}
+%%
+\hat{x} \bar{y} \vec{v} \tilde{n} \dot{a} \overline{AB} \underline{c} \widehat{xy} \overrightarrow{AB}
+%%
+\begin{pmatrix} a & b \\ c & d \end{pmatrix}
+%%
+\begin{cases} 1 & x>0 \\ 0 & \text{otherwise} \end{cases}
+%%
+\begin{aligned} a &= b \\ &= c \end{aligned}
+%%
+a \\ b
+%%
+\binom{n}{k}
+%%
+\overset{?}{=}
+%%
+\underset{x}{\min}
+%%
+\not= \neq \leq \geq \le \approx \equiv \to \rightarrow \Rightarrow \mapsto
+%%
+\operatorname{rank} A
+%%
+\boxed{E=mc^2}
+%%
+f'(x)
+%%
+a-b*c/d=e<f:g;h!i?
+%%
+\cdot \times \pm \mp \circ \ldots \cdots \forall \exists \in \notin \subset \cup \cap \emptyset
+%%
+a\quad b\qquad c\; d\: e\! f~g\ h
+%%
+\log_2 n
+%%
+\max(a,b)
+%%
+\mathit{ab}+\mathsf{S}+\mathtt{t}+\mathfrak{g}
+%%
+\color{red}{x}
+%%
+\textbf{bold} \textit{it}
+%%
+% comment
+x
+%%
+\foo
+%%
+x^
+%%
+{x
+%%
+\prod\limits_{i}
+%%
+x_{a_b}
+%%
+10^{-3}
+%%
+-x
+%%
+|x|
+%%
+\lVert v \rVert
+%%
+\langle a, b \rangle
+%%
+\lfloor x \rfloor
+%%
+n!
+%%
+50\%
+%%
+\$5
+%%
+\displaystyle\sum_i x
+%%
+a \over b
+%%
+a\,b\:c\;d\!e~f\ g\thinspace h\enspace i\medspace j
+%%
+a\left(b\right)c
+%%
+f''
+%%
+x'^2
+%%
+x^2'
+%%
+\sin^2 x
+%%
+\sin(x)
+%%
+2\sin x
+%%
+\lim x
+%%
+\sum\nolimits_i
+%%
+\displaystyle \int_a^b \lim_n \max_x
+%%
+{\displaystyle\sum} x
+%%
+\text{a  b} c
+%%
+\text{a$x^2$b}
+%%
+\mathbf{ab1}
+%%
+\mathbf{x+1}
+%%
+\boldsymbol{\alpha x}
+%%
+\mathbb{NZ}
+%%
+\mathrm{Re}
+%%
+\operatorname*{argmax}_x f
+%%
+\sqrt2
+%%
+\frac12x
+%%
+x^\alpha_\beta
+%%
+x^\frac12
+%%
+\left[ a \middle| b \right]
+%%
+\left< a \right>
+%%
+\Big( a \big) \bigg[ \Bigg\{
+%%
+\begin{bmatrix}1\end{bmatrix}
+%%
+\begin{vmatrix}1&2\\3&4\end{vmatrix}
+%%
+\begin{matrix}a\\b\end{matrix}
+%%
+\begin{array}{l|cr} a & b & c \\ \hline d & e & f \end{array}
+%%
+\begin{align} a &= 1 \end{align}
+%%
+\begin{equation} a \end{equation}
+%%
+\begin{gather} a \\ b \end{gather}
+%%
+\overbrace{a+b}^{n}
+%%
+\underbrace{x}_{y}
+%%
+\stackrel{f}{\to}
+%%
+\bmod a\pmod{n}
+%%
+\mathring{a} \check{b} \breve{c} \acute{d} \grave{e} \ddot{f}
+%%
+\overleftarrow{AB}\overleftrightarrow{c} \widetilde{ab}
+%%
+\phantom{x}
+%%
+\tag{1} a
+%%
+\substack{a\\b}
+%%
+\sum_{\substack{i<n}}
+%%
+\infty \aleph \hbar \ell \Re \Im \wp \imath \jmath
+%%
+\prime \angle \triangle \top \bot \neg \lnot \surd \flat \sharp
+%%
+\setminus \backslash \vee \wedge \lor \land \oplus \otimes \ast \star \div \bullet \dagger
+%%
+\leftarrow \gets \leftrightarrow \Leftarrow \Leftrightarrow \iff \implies \longrightarrow \uparrow \downarrow
+%%
+\ll \gg \subseteq \supseteq \supset \ni \propto \sim \simeq \cong \perp \parallel \mid \prec \succ \vdash \models \doteq \asymp
+%%
+\{a\} \| b \| \vert \Vert \backslash
+%%
+\deg \det \gcd \exp \ln \arg \inf \sup \dim \ker \Pr \liminf \limsup
+%%
+\coprod \bigcup \bigcap \bigoplus \bigotimes \bigvee \bigwedge \oint \iint \iiint
+%%
+a\ldots b\dots c
+%%
+\dots,x
+%%
+a:b
+%%
+\cfrac{1}{x}
+%%
+\tfrac12
+%%
+\mathsf{ab}
+%%
+\texttt{a_b}
+%%
+\emph{x}
+%%
+\textrm{a \& b \% \_}
+%%
+\mathnormal{x}
+%%
+\text{it\textbf{b}}
+%%
+x^{a}{}_{b}
+%%
+_2F
+%%
+\hat{\imath}
+%%
+\underline{\text{u}}
+%%
+\Huge x
+%%
+\left( x \right)^2
+%%
+{x+y}^2
+%%
+\frac{x}{y}^2
+%%
+\{x \mid x > 0\}
+%%
+\sum_{i=1}^{n} i^2 = \frac{n(n+1)(2n+1)}{6}
+%%
+e^{i\pi} + 1 = 0
+%%
+\alpha\beta\gamma\delta\epsilon\zeta\eta\theta\vartheta\iota\kappa\lambda\mu\nu\xi\omicron\pi\varpi\rho\varrho\sigma\varsigma\tau\upsilon\phi\varphi\chi\psi\omega
+%%
+\Delta\Theta\Lambda\Xi\Pi\Sigma\Upsilon\Phi\Psi\Omega\digamma\varkappa
+%%
+"quoted"
+%%
+`a'
+%%
+#
+%%
+&
+%%
+a & b
+%%
+\end{matrix}
+%%
+}
+%%
+\frac{1}
+%%
+x^^2
+%%
+x^2^3
+%%
+\sqrt[
+%%
+\left( x
+%%
+\begin{matrix} a \end{pmatrix}
+%%
+\begin{aligned}
+f(x) &= \int_{-\infty}^{\infty} \hat f(\xi)\, e^{2 \pi i \xi x} \, d\xi \\
+\hat f(\xi) &= \int_{-\infty}^{\infty} f(x)\, e^{-2 \pi i x \xi} \, dx
+\end{aligned}
+%%
+% Maxwell
+\begin{array}{rcl}
+\nabla \cdot \mathbf{E} &=& \dfrac{\rho}{\varepsilon_0} \\
+\nabla \times \mathbf{B} &=& \mu_0 \mathbf{J} + \mu_0 \varepsilon_0 \dfrac{\partial \mathbf{E}}{\partial t}
+\end{array}
+%%
+\displaystyle \sum_{k=1}^{\infty} \frac{1}{k^2} = \frac{\pi^2}{6}
+%%
+P(A \mid B) = \frac{P(B \mid A)\, P(A)}{P(B)}
+%%
+\mathbf{A} = \begin{bmatrix} a_{11} & \cdots & a_{1n} \\ \vdots & \ddots & \vdots \\ a_{m1} & \cdots & a_{mn} \end{bmatrix}
+%%
+\left\lfloor \frac{n}{2} \right\rfloor \leq \left\lceil \frac{n}{2} \right\rceil
+%%
+\text{Euler's identity: } e^{i\pi} = -1

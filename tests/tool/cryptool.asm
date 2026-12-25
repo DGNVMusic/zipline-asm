@@ -19,6 +19,7 @@ extern totp_uri
 extern qr_encode, qr_svg, qr_modules, qr_mask, b32_encode, b32_decode, ed25519_verify
 extern cbor_decode, wa_register, wa_authenticate, arena_init, json_parse, parse_u64
 extern sb_init, sb_put, sb_putc, sb_put_u64
+extern tex_render, md_render, hl_block, req_arena, html_sanitize
 
 %define IN_MAX  (1 << 20)
 %define OUT_MAX (1 << 21)
@@ -130,6 +131,10 @@ _start:
     OP 'Z', .ed25519
     OP 'W', .webauthn
     OP 'U', .totp_uri
+    OP 't', .tex
+    OP 'm', .markdown
+    OP 'n', .highlight
+    OP 'y', .sanitize
     jmp .fail
 
 .hash:
@@ -438,6 +443,67 @@ _start:
     mov ecx, 64
     call b32_decode
     jmp .emit_rax
+; the renderers of the file pages take memory from the request's arena
+.renderer:
+    lea rdi, [arena]
+    mov esi, 24 << 20
+    call arena_init
+    test rax, rax
+    jnz .fail
+    lea rax, [arena]
+    mov [req_arena], rax
+    lea rdi, [sb]
+    lea rsi, [output]
+    mov edx, OUT_MAX
+    call sb_init
+    lea rdi, [sb]
+    mov rsi, [fptr]
+    mov rdx, [flen]
+    ret
+.rendered:
+    mov rsi, [sb + SB.ptr]
+    mov rdx, [sb + SB.len]
+    mov edi, 1
+    call write_all
+    xor edi, edi
+    SYSCALL SYS_exit_group
+
+.tex:                               ; source
+    call .renderer
+    call tex_render
+    test rax, rax
+    jz .rendered
+    mov rsi, rax
+    mov edi, 1
+    call write_all
+    jmp .fail
+
+.markdown:                          ; source
+    call .renderer
+    call md_render
+    cmp qword [sb + SB.overflow], 0
+    jne .fail
+    jmp .rendered
+.sanitize:                          ; flags ("1": no <style>), html
+    call .renderer
+    xor ecx, ecx
+    cmp byte [rsi], '1'
+    sete cl
+    mov rsi, [fptr + 8]
+    mov rdx, [flen + 8]
+    call html_sanitize
+    cmp qword [sb + SB.overflow], 0
+    jne .fail
+    jmp .rendered
+.highlight:                         ; code, language
+    call .renderer
+    mov rcx, [fptr + 8]
+    mov r8, [flen + 8]
+    call hl_block
+    cmp qword [sb + SB.overflow], 0
+    jne .fail
+    jmp .rendered
+
 .totp_uri:                          ; issuer, username, secret
     lea rdi, [sb]
     lea rsi, [output]

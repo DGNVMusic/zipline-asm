@@ -640,6 +640,62 @@ struc SERVE
     .token   resq 1
 endstruc
 
+; count_view(row, later_part) -> rax = 1 the file may be served | 0 its view
+; limit is used up (and it is deleted, if so configured) | -1 failure
+; A request for a later part of a file without a limit counts nothing.
+FUNC count_view
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov r12, rsi
+    mov rax, rbx
+    CELL rdi, rsi, F_MAXVIEWS
+    test rdi, rdi
+    jz .unlimited
+    call parse_u64
+    test rax, rax
+    jle .unlimited
+    mov rax, rbx
+    CELL rcx, r8, F_ID
+    DBP 0, rcx, r8
+    DBCALL db_exec, sql_count_limited, 1
+    test rax, rax
+    jnz .failed
+    cmp qword [db_q + PGQ.affected], 1
+    je .serve
+    cmp qword [st_delete_max_views], 0
+    je .gone
+    mov rdi, rbx
+    lea rsi, [sql_delete_viewed]
+    mov edx, sql_delete_viewed_len
+    call delete_file
+.gone:
+    xor eax, eax
+    jmp .out
+.unlimited:
+    test r12, r12
+    jnz .serve
+    mov rax, rbx
+    CELL rdi, rsi, F_ID
+    call view_is_new
+    test eax, eax
+    jz .serve
+    mov rax, rbx
+    CELL rcx, r8, F_ID
+    DBP 0, rcx, r8
+    DBCALL db_exec, sql_count, 1    ; a failure is logged and serving goes on
+.serve:
+    mov eax, 1
+    jmp .out
+.failed:
+    mov rax, -1
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 ; raw_serve(name, len): GET /raw/:id
 FUNC raw_serve
     push rbx
@@ -777,53 +833,28 @@ FUNC raw_serve
 .limits:
     cmp qword [serve_owner], 0
     jne .headers
-    mov rax, rbx
-    CELL rdi, rsi, F_MAXVIEWS
-    xor ebp, ebp                    ; 1: the file has a view limit
-    test rdi, rdi
-    jz .count
-    call parse_u64
-    test rax, rax
-    jle .count
-    mov ebp, 1
-    mov rax, rbx
-    CELL rcx, r8, F_ID
-    DBP 0, rcx, r8
-    DBCALL db_exec, sql_count_limited, 1
-    test rax, rax
-    jnz .internal
-    cmp qword [db_q + PGQ.affected], 1
-    je .headers
-    cmp qword [st_delete_max_views], 0
-    je .missing
-    mov rdi, rbx
-    lea rsi, [sql_delete_viewed]
-    mov edx, sql_delete_viewed_len
-    call delete_file
-    jmp .missing
-
-.count:
+    ; a later part of the file is not another view
+    xor r12d, r12d
     mov rdi, [rsp + SERVE.range]
     test rdi, rdi
-    jz .dedup
+    jz .count
+    mov r12d, 1
     cmp qword [rsp + SERVE.range + 8], view_start_len
-    jb .headers                     ; a later part of the file
+    jb .count
     mov esi, view_start_len
     lea rdx, [view_start]
     mov ecx, view_start_len
     call mem_eq
+    xor r12d, r12d
     test eax, eax
-    jz .headers
-.dedup:
-    mov rax, rbx
-    CELL rdi, rsi, F_ID
-    call view_is_new
-    test eax, eax
-    jz .headers
-    mov rax, rbx
-    CELL rcx, r8, F_ID
-    DBP 0, rcx, r8
-    DBCALL db_exec, sql_count, 1    ; a failure is logged and serving goes on
+    setz r12b
+.count:
+    mov rdi, rbx
+    mov rsi, r12
+    call count_view
+    test rax, rax
+    js .internal
+    jz .missing
 
 .headers:
     ; content type; "text/*" is declared to be UTF-8

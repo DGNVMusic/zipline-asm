@@ -1,23 +1,26 @@
-; Minimal server-rendered pages: /view/:id and /view/url/:id, with the form
-; that asks for the password of protected content.
+; /view/:id and /view/url/:id: who may see them, and the form that asks for
+; the password of protected content. web/filepage.asm renders a file's page.
 
 %include "macros.inc"
 %include "structs.inc"
 %include "db.inc"
 %include "app.inc"
+%include "http.inc"
 
-extern res_header, ralloc, sb_new, reply_html, reply_redirect, not_found
+extern res_header, ralloc, sb_new, reply, reply_html, reply_redirect, not_found
 extern api_internal, read_body, content_type_is, form_get, req_method_post
 extern query_get, sb_put, sb_putc, pct_encode, trim, mem_eq, mem_eq_nocase
 extern sanitize_filename, find_file, query_token_ok, check_file_password
-extern url_find, check_url_password, put_path
-extern st_urls_route
+extern html_escape, url_find, check_url_password, put_path, url_gate, url_count, location_safe
+extern st_urls_route, file_page, page_gate
 
 %define FORM_LIMIT 4096
 %define F_ID       0
 %define F_NAME     1
 %define F_PASSWORD 3
-%define F_EXPIRED  5
+%define U_ID       0            ; the columns of url_find
+%define U_PASSWORD 1
+%define U_DEST     5
 
 section .rodata
 LSTR h_cache, "cache-control"
@@ -30,9 +33,10 @@ LSTR form_type, "application/x-www-form-urlencoded"
 LSTR k_password, "password"
 LSTR k_token, "token"
 LSTR type_file, "file"
-LSTR v_true, "true"
+LSTR type_url, "url"
 LSTR thumbnail_prefix, ".thumbnail"
 LSTR t_protected, "Password required"
+LSTR t_document, "Password Protected"     ; upstream's document title
 LSTR m_wrong, "Incorrect password."
 LSTR m_slow, "Too many attempts. Wait a moment and try again."
 page_head: db '<!doctype html><html lang="en"><head><meta charset="utf-8">'
@@ -48,80 +52,21 @@ LSTR form_html, '<form method="post"><input type="password" name="password" auto
 
 section .text
 
-; html_escape(sb, ptr, len)
-html_escape:
-    push rbx
-    push r12
-    push r13
-    mov rbx, rdi
-    mov r12, rsi
-    lea r13, [rsi + rdx]
-.next:
-    cmp r12, r13
-    jae .out
-    movzx eax, byte [r12]
-    inc r12
-    mov rdi, rbx
-    cmp al, '&'
-    je .amp
-    cmp al, '<'
-    je .lt
-    cmp al, '>'
-    je .gt
-    cmp al, '"'
-    je .quot
-    cmp al, "'"
-    je .apos
-    mov esi, eax
-    call sb_putc
-    jmp .next
-.amp:
-    SBL "&amp;"
-    jmp .next
-.lt:
-    SBL "&lt;"
-    jmp .next
-.gt:
-    SBL "&gt;"
-    jmp .next
-.quot:
-    SBL "&#34;"
-    jmp .next
-.apos:
-    SBL "&#39;"
-    jmp .next
-.out:
-    pop r13
-    pop r12
-    pop rbx
-    ret
-
-; page_open(title, len) -> rax = a builder holding the page up to its content
+; page_open() -> rax = a builder holding the password page up to its content
 page_open:
     push rbx
-    push r12
-    push r13
-    mov r12, rdi
-    mov r13, rsi
-    imul rdi, rsi, 16
-    add rdi, 4096
+    mov edi, 4096
     call sb_new
     mov rbx, rax
     mov rdi, rax
     lea rsi, [page_head]
     mov edx, page_head_len
     call sb_put
-    mov rsi, r12
-    mov rdx, r13
-    call html_escape
+    SBM t_document, t_document_len
     SBM page_body, page_body_len
-    mov rsi, r12
-    mov rdx, r13
-    call html_escape
+    SBM t_protected, t_protected_len
     SBM page_after, page_after_len
     mov rax, rbx
-    pop r13
-    pop r12
     pop rbx
     ret
 
@@ -169,8 +114,6 @@ password_page:
     mov r12, rdi
     mov r13, rsi
     mov r14, rdx
-    lea rdi, [t_protected]
-    mov esi, t_protected_len
     call page_open
     mov rbx, rax
     mov rdi, rax
@@ -290,7 +233,7 @@ see_other:
     ret
 
 section .rodata
-LSTR raw_route, "/raw"
+LSTR view_route, "/view"
 section .text
 
 ; CELL ptr_reg, len_reg, column   (from the row in rbx)
@@ -318,12 +261,6 @@ FUNC view_file
     js .internal
     jz .missing
     mov rbx, rax
-    CELL rdi, rsi, F_EXPIRED
-    lea rdx, [v_true]
-    mov ecx, v_true_len
-    call mem_eq
-    test eax, eax
-    jnz .missing
     CELL r12, r13, F_NAME
     cmp r13, thumbnail_prefix_len
     jb .visible
@@ -335,7 +272,11 @@ FUNC view_file
     test eax, eax
     jnz .missing
 .visible:
-    xor r14d, r14d              ; a token to put on the link
+    mov rdi, rbx
+    call page_gate
+    test eax, eax
+    jnz .out
+    xor r14d, r14d              ; the token that opened it
     xor r15d, r15d
     CELL rax, rcx, F_PASSWORD
     test rax, rax
@@ -362,8 +303,8 @@ FUNC view_file
     jz .failed_check
     mov r8, rax
     mov r9, rdx
-    lea rdi, [raw_route]
-    mov esi, raw_route_len
+    lea rdi, [view_route]
+    mov esi, view_route_len
     mov rdx, r12
     mov rcx, r13
     call see_other
@@ -386,27 +327,17 @@ FUNC view_file
     call password_page
     jmp .out
 .token_ok:
-    mov r14d, 1                 ; the link needs the token too
+    lea rdi, [k_token]
+    mov esi, k_token_len
+    call query_get
+    mov r14, rax
+    mov r15, rdx
 
 .show:
-    mov rdi, r12
-    mov rsi, r13
-    call page_open
-    mov r15, rax
-    mov rdi, rax
-    SBL '<p><a href="/raw/'
-    mov rsi, r12
-    mov rdx, r13
-    call pct_encode             ; leaves nothing HTML would read
-    test r14d, r14d
-    jz .link_end
-    mov rdi, r15
-    call put_query_token
-.link_end:
-    SBL '">Open file</a></p>'
-    mov rdi, r15
-    mov esi, 200
-    call page_send
+    mov rdi, rbx
+    mov rsi, r14
+    mov rdx, r15
+    call file_page
     jmp .out
 .wrong:
     call ask_again
@@ -427,22 +358,7 @@ FUNC view_file
     pop rbx
     ret
 
-; put_query_token(sb): "?token=<the request's token>". The token has been
-; verified, so it is hex and dots.
-put_query_token:
-    push rbx
-    mov rbx, rdi
-    SBL "?token="
-    lea rdi, [k_token]
-    mov esi, k_token_len
-    call query_get
-    mov rsi, rax
-    mov rdi, rbx
-    call sb_put
-    pop rbx
-    ret
-
-; view_url(id, len): GET and POST /view/url/:id
+; view_url(id, len): GET and POST /view/url/:id (src/client/ssr-view-url)
 FUNC view_url
     push rbx
     push r12
@@ -456,15 +372,28 @@ FUNC view_url
     js .internal
     jz .missing
     mov rbx, rax
-    CELL rax, rcx, 1            ; password
+    mov rdi, rax
+    call url_gate
+    cmp eax, 1
+    jae .missing              ; upstream: a spent URL is not found
+    CELL r14, r15, U_ID
+    CELL rax, rcx, U_PASSWORD
     test rax, rax
-    jz .missing
-    CELL r14, r15, 0            ; id
+    jz .open
+    test rcx, rcx
+    jz .open
     cmp qword [req_method_post], 0
     jne .post
+    mov rdx, r14
+    mov rcx, r15
+    lea rdi, [type_url]
+    mov esi, type_url_len
+    call query_token_ok
+    test eax, eax
+    jnz .open
     xor edi, edi
     xor esi, esi
-    mov edx, 200
+    mov edx, 403
     call password_page
     jmp .out
 .post:
@@ -497,6 +426,25 @@ FUNC view_url
     je .internal
 .wrong:
     call ask_again
+    jmp .out
+
+.open:
+    mov rdi, rbx
+    call url_count
+    test rax, rax
+    js .internal
+    jz .redirect
+    cmp eax, 2
+    je .missing
+    jmp .internal
+.redirect:
+    CELL rdi, rsi, U_DEST
+    call location_safe
+    cmp rdx, RES_EXTRA_MAX - 256
+    ja .internal
+    mov edi, 301
+    mov rsi, rax
+    call reply_redirect
     jmp .out
 .limited:
     call slow_down

@@ -39,7 +39,7 @@ extern api_oauth_unlink, oauth_login, oauth_panel, st_oauth_bypass_local_login
 %define PER_PAGE    24
 %define IDS_MAX     1000
 %define LANGS       13
-%define LANG_ENTRY  (32 + 10 * 16)
+%define LANG_ENTRY  (32 + 11 * 16)
 
 section .rodata
 LSTR k_lang_cookie, "zipline_lang"
@@ -643,6 +643,7 @@ reply_member:
 ; --------------------------------------------------------------- the data ---
 
 ; page_lang() -> rax = the language index
+global page_lang
 page_lang:
     push rbx
     lea rdi, [k_lang_cookie]

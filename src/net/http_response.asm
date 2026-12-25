@@ -33,6 +33,7 @@ REASON 401, "401 Unauthorized"
 REASON 403, "403 Forbidden"
 REASON 404, "404 Not Found"
 REASON 408, "408 Request Timeout"
+REASON 410, "410 Gone"
 REASON 413, "413 Payload Too Large"
 REASON 415, "415 Unsupported Media Type"
 REASON 416, "416 Range Not Satisfiable"
@@ -48,7 +49,7 @@ status_table:
     dq %1, r%1, r%1_len
 %endmacro
 %assign i 0
-%rep 18
+%rep 19
   %assign code 200
   %if i == 1
     %assign code 204
@@ -84,6 +85,8 @@ status_table:
     %assign code 505
   %elif i == 17
     %assign code 429
+  %elif i == 18
+    %assign code 410
   %endif
     STATUS code
   %assign i i + 1

@@ -9,7 +9,7 @@
 extern arena_init, json_parse, json_get, mem_eq, mem_copy
 
 %define LANGS      13
-%define SPACES     10
+%define SPACES     11
 %define ARENA_SIZE (16 << 20)
 %define KEY_MAX    128
 
@@ -25,6 +25,7 @@ extern arena_init, json_parse, json_get, mem_eq, mem_copy
     NAME "upload"
     NAME "urls"
     NAME "fileRequests"
+    NAME "view"
 %endmacro
 
 ; LANG code, name: its files are embedded here
@@ -54,11 +55,13 @@ section .rodata
 %%e8:
 %%f9: incbin %strcat("assets/locales/", %1, "/fileRequests.json")    ; "{}": not translated upstream
 %%e9:
+%%f10: incbin %strcat("assets/locales/", %1, "/view.json")
+%%e10:
 section .data
     dq %%code, %%code_len, %%name, %%name_len
     dq %%f0, %%e0 - %%f0, %%f1, %%e1 - %%f1, %%f2, %%e2 - %%f2
     dq %%f3, %%e3 - %%f3, %%f4, %%e4 - %%f4, %%f5, %%e5 - %%f5
-    dq %%f6, %%e6 - %%f6, %%f7, %%e7 - %%f7, %%f8, %%e8 - %%f8, %%f9, %%e9 - %%f9
+    dq %%f6, %%e6 - %%f6, %%f7, %%e7 - %%f7, %%f8, %%e8 - %%f8, %%f9, %%e9 - %%f9, %%f10, %%e10 - %%f10
 %endmacro
 %define LANG_size (32 + SPACES * 16)
 

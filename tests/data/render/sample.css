@@ -1,0 +1,10 @@
+/* the page */
+:root { --accent: #4dabf7; }
+body > main.card:hover {
+  margin: 0 auto 1.5rem;
+  font-family: "Segoe UI", sans-serif;
+  background: url('/x.png');
+}
+@media (max-width: 40em) {
+  .card { padding: 0 }
+}

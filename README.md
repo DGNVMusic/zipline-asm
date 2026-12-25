@@ -17,11 +17,12 @@ assembly. No libc, no libraries, only raw Linux system calls. It is a proof of c
 
 ## Status
 
-Phases 0 to 9 of [PLAN.md](PLAN.md) are done: **ShareX and curl can upload and download, and there is a
+Phases 0 to 10 of [PLAN.md](PLAN.md) are done: **ShareX and curl can upload and download, and there is a
 dashboard** for files, folders, tags, short URLs, file requests, statistics, users, invites and the
 server's settings. It is rendered on the server and most of it works without JavaScript; a small script
 adds drag and drop, copy buttons, delete confirmations, uploads in chunks, choosing an avatar,
-importing an export and passkeys. It has upstream's 13 languages, its built-in themes (plus `./themes/*.theme.json`)
+importing an export and passkeys. A file's page previews it, with highlighted code, Markdown and LaTeX
+rendered by the server and a small terminal player for asciinema recordings. It has upstream's 13 languages, its built-in themes (plus `./themes/*.theme.json`)
 and the PWA manifest. Some labels on the newer pages are in English only.
 
 | Works | Routes |
@@ -38,7 +39,9 @@ and the PWA manifest. Some labels on the newer pages are in English only.
 | ZIP downloads of a folder, or of all your files | `/api/user/folders/:id/export`, `/api/user/export` |
 | Downloads with ranges, passwords, expiry and view limits | `/raw/:id`, `/u/:id`, `/r/:id` |
 | Short URLs with vanity names, passwords and view limits | `/api/user/urls`, `/go/:id` |
-| Password forms for protected files and URLs | `/view/:id`, `/view/url/:id` |
+| File pages: previews, highlighted code, Markdown, LaTeX as MathML, asciinema, the owner's text, password forms | `/view/:id` |
+| Embeds in Discord and others: OpenGraph and Twitter tags, the owner's embed settings, oEmbed | `/view/:id`, `/oembed` |
+| Short URL pages, with a password form | `/view/url/:id` |
 | Healthcheck and robots.txt | `/api/healthcheck`, `/robots.txt` |
 | File requests: links that let others send you files, with password, limits and a public page | `/api/user/file-requests`, `/api/file-request/:id`, `/request/:id` |
 | Folders (also public ones) and tags | `/api/user/folders`, `/api/user/tags`, `/api/server/folder/:id` |
@@ -74,9 +77,8 @@ It has had no security review. Keys and passwords are not wiped from memory afte
 Not built yet:
 
 - Thumbnails, image compression, GPS removal (uploads keep their metadata), Discord component
-  layouts.
-- File pages: `/view` only asks for a password or links to the file. In the dashboard, only images,
-  video and audio are previewed.
+  layouts. A file set to show component layouts gets no embed tags.
+- In the dashboard, only images, video and audio are previewed; a file's own page shows the rest.
 
 Different on purpose, or simpler:
 
@@ -106,6 +108,22 @@ Different on purpose, or simpler:
   does; a locale or time zone named there is ignored. `::upper` and friends cover ASCII and Latin-1.
 - An unfinished OAuth sign-in is kept in a cookie of its own, as there is no session cookie before
   signing in. Profile pictures over 4 MB are not taken.
+
+File pages:
+
+- The page is this server's own HTML, not upstream's React app. The embed tags and statuses are
+  compared with upstream's; the layout is not.
+- The highlighter is its own. It agrees with upstream's (Shiki) on comments, strings and keywords,
+  not on every colour, and fewer languages are coloured.
+- LaTeX is converted to MathML by a converter that knows the commonly used part of KaTeX. An unknown
+  command is shown as an error.
+- Markdown covers the usual constructs; raw HTML in it is shown as text.
+- Text is shown up to 1 MB. A Markdown file over 256 KB or a LaTeX file over 64 KB is highlighted,
+  not rendered.
+- `/oembed` is an addition. Upstream has none.
+- The text of a text file is part of the page, which counts its view; upstream's page fetches it.
+- A POST of the password form works without JavaScript; upstream's page needs it.
+- The copy, show-more and player labels are in English only.
 
 Two-factor sign-in:
 
@@ -289,7 +307,8 @@ src/net/    listening socket, HTTP parser, multipart, responses, connection loop
             HTTP clients
 src/app/    routes, accounts, TOTP and WebAuthn, uploads, file serving, short URLs, master and
             worker processes
-src/web/    dashboard pages, HTML templates, translations, themes, stylesheet and script, QR codes
+src/web/    dashboard and file pages, HTML templates, translations, themes, stylesheets and scripts,
+            highlighting, Markdown, LaTeX, HTML sanitizer, QR codes
 assets/     upstream's migrations, type and word lists, translations, themes and icons, embedded
 tests/      assembly unit tests, end-to-end, differential, database and browser tests, purity check
 ```

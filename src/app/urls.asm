@@ -170,9 +170,90 @@ FUNC url_find
 
 ; --------------------------------------------------------------- redirect ----
 
+; url_delete_used(row): a link at its view limit goes, if so configured
+url_delete_used:
+    cmp qword [st_delete_max_views], 0
+    je .out
+    push rbx
+    mov rbx, rdi
+    CELL rcx, r8, U_ID
+    DBP 0, rcx, r8
+    DBCALL db_exec, sql_delete_viewed, 1
+    pop rbx
+.out:
+    ret
+
+; url_gate(row) -> eax = 0 it may be followed | 1 disabled
+;   | 2 at its view limit (and deleted, if so configured)
+FUNC url_gate
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    CELL_IS U_ENABLED, v_true
+    mov r12d, 1
+    jz .out
+    xor r12d, r12d
+    CELL rdi, rsi, U_MAXVIEWS
+    test rdi, rdi
+    jz .out
+    call parse_u64
+    test rax, rax
+    jle .out
+    mov r13, rax
+    CELL rdi, rsi, U_VIEWS
+    call parse_u64
+    cmp rax, r13
+    jl .out
+    mov rdi, rbx
+    call url_delete_used
+    mov r12d, 2
+.out:
+    mov eax, r12d
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; url_count(row) -> rax = 0 the view is counted | 1 it could not be
+;   | 2 the limit is used up | -1 a database error
+FUNC url_count
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    CELL rcx, r8, U_ID
+    DBP 0, rcx, r8
+    DBCALL db_exec, sql_count_view, 1
+    test rax, rax
+    jnz .failed
+    xor r12d, r12d
+    cmp qword [db_q + PGQ.affected], 1
+    je .out
+    mov r12d, 1
+    CELL rdi, rsi, U_MAXVIEWS
+    test rdi, rdi
+    jz .out
+    call parse_u64
+    test rax, rax
+    jle .out
+    mov rdi, rbx
+    call url_delete_used
+    mov r12d, 2
+.out:
+    mov rax, r12
+    jmp .done
+.failed:
+    mov rax, -1
+.done:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 ; location_safe(ptr, len) -> rax = the address with other bytes than visible
 ; ASCII percent-encoded, rdx = length
-location_safe:
+FUNC location_safe
     push rbx
     push r12
     sub rsp, 8
@@ -277,28 +358,10 @@ FUNC urls_route
     js .internal
     jz .missing
     mov rbx, rax
-    CELL_IS U_ENABLED, v_true
-    jz .missing
-
-    CELL rdi, rsi, U_MAXVIEWS
-    xor r12d, r12d                  ; the limit
-    test rdi, rdi
-    jz .password
-    call parse_u64
-    test rax, rax
-    jle .password
-    mov r12, rax
-    CELL rdi, rsi, U_VIEWS
-    call parse_u64
-    cmp rax, r12
-    jl .password
-.used_up:
-    cmp qword [st_delete_max_views], 0
-    je .missing
-    CELL rcx, r8, U_ID
-    DBP 0, rcx, r8
-    DBCALL db_exec, sql_delete_viewed, 1
-    jmp .missing
+    mov rdi, rax
+    call url_gate
+    cmp eax, 1
+    jae .missing
 
 .password:
     CELL rdi, rsi, U_PASSWORD
@@ -346,15 +409,13 @@ FUNC urls_route
 
 .count:
     ; the row stays valid: it lives in the arena, not in the query
-    CELL rcx, r8, U_ID
-    DBP 0, rcx, r8
-    DBCALL db_exec, sql_count_view, 1
+    mov rdi, rbx
+    call url_count
     test rax, rax
-    jnz .internal
-    cmp qword [db_q + PGQ.affected], 1
-    je .redirect
-    test r12, r12
-    jnz .used_up
+    js .internal
+    jz .redirect
+    cmp eax, 2
+    je .missing
     mov edi, 9002
     call api_error
     jmp .out

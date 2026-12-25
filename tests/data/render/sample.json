@@ -1,0 +1,7 @@
+{
+  "name": "sample",
+  "version": "1.0.0",
+  "private": true,
+  "count": -12.5e3,
+  "list": [null, "two", "a \"quote\""]
+}

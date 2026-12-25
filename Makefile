@@ -64,6 +64,11 @@ differential: build/zipline build/cryptool build/dbtool
 	else \
 	    echo "two-factor differential tests SKIPPED: need node and $(UPSTREAM)/node_modules"; \
 	fi
+	@if command -v node >/dev/null && [ -d $(UPSTREAM)/node_modules/shiki ]; then \
+	    node tests/differential/render.cjs build/cryptool $(abspath $(UPSTREAM)); \
+	else \
+	    echo "renderer differential tests SKIPPED: need node and $(UPSTREAM)/node_modules"; \
+	fi
 	python3 -I tests/differential/tlscrypto.py build/cryptool
 	python3 -I tests/differential/app.py build/zipline $(abspath $(UPSTREAM))
 

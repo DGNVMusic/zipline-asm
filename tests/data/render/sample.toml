@@ -1,0 +1,8 @@
+# settings
+[package]
+name = "sample"
+version = '0.1.0'
+description = """
+Over two lines.
+"""
+edition = 2021  # trailing

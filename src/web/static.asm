@@ -42,6 +42,10 @@ css:    incbin "src/web/static/app.css"
 css_len equ $ - css
 js:     incbin "src/web/static/app.js"
 js_len equ $ - js
+view_css: incbin "src/web/static/view.css"
+view_css_len equ $ - view_css
+view_js: incbin "src/web/static/view.js"
+view_js_len equ $ - view_js
 LSTR t_css, "text/css; charset=utf-8"
 LSTR t_js, "text/javascript; charset=utf-8"
 LSTR t_ico, "image/x-icon"
@@ -106,6 +110,30 @@ FUNC st_js
     mov edx, t_js_len
     lea rcx, [js]
     mov r8d, js_len
+    jmp reply
+
+; GET /assets/view.css
+FUNC st_view_css
+    sub rsp, 8
+    HEADER h_cache, v_revalidate
+    add rsp, 8
+    mov edi, 200
+    lea rsi, [t_css]
+    mov edx, t_css_len
+    lea rcx, [view_css]
+    mov r8d, view_css_len
+    jmp reply
+
+; GET /assets/view.js
+FUNC st_view_js
+    sub rsp, 8
+    HEADER h_cache, v_revalidate
+    add rsp, 8
+    mov edi, 200
+    lea rsi, [t_js]
+    mov edx, t_js_len
+    lea rcx, [view_js]
+    mov r8d, view_js_len
     jmp reply
 
 ; GET /assets/theme.css

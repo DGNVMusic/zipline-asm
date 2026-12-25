@@ -89,6 +89,12 @@ endstruc
     `, 'name', g."name", 'color', g."color")) FROM "_FileToTag" ft JOIN "Tag" g ON g."id" = ft."B" `, \
     `WHERE ft."A" = f."id"), '[]'::json)`
 
+; The columns upstream returns for a short URL, without "password".
+%define URL_FIELDS `'id', "id", 'createdAt', `, TS_OPEN, `"createdAt"`, TS_CLOSE, `, 'updatedAt', `, TS_OPEN, `"updatedAt"`, TS_CLOSE, `, 'code', "code", 'vanity', "vanity", 'destination', "destination", 'views', "views", 'maxViews', "maxViews", 'enabled', "enabled", 'discordPreviewMode', "discordPreviewMode", 'discordComponentEmbed', "discordComponentEmbed", 'userId', "userId"`
+
+; the user of the CTE "u", as webhooks report it
+%define HOOK_USER `(SELECT json_build_object('id', "id", 'username', "username", 'createdAt', `, TS_OPEN, `"createdAt"`, TS_CLOSE, `, 'updatedAt', `, TS_OPEN, `"updatedAt"`, TS_CLOSE, `, 'role', "role") FROM u)`
+
 ; the view settings of the user row u, without members upstream does not know
 %define VIEW_OF_U `COALESCE((SELECT jsonb_object_agg(key, value) FROM jsonb_each(u."view") WHERE key IN `, \
     `('enabled','disableTextFiles','align','showMimetype','showTags','showFolder','content','embed',`, \

@@ -35,7 +35,6 @@ extern st_delete_max_views
 %define U_DEST     5
 %define U_PREVIEW  6
 
-%define URL_FIELDS `'id', "id", 'createdAt', `, TS_OPEN, `"createdAt"`, TS_CLOSE, `, 'updatedAt', `, TS_OPEN, `"updatedAt"`, TS_CLOSE, `, 'code', "code", 'vanity', "vanity", 'destination', "destination", 'views', "views", 'maxViews', "maxViews", 'enabled', "enabled", 'discordPreviewMode', "discordPreviewMode", 'discordComponentEmbed', "discordComponentEmbed", 'userId', "userId"`
 
 section .rodata
 LSTR log_name, "urls"
@@ -461,8 +460,8 @@ url_ok:
     jae .scheme
     movzx eax, byte [rbx + rcx]
     inc rcx
-    cmp eax, 0x20
-    jbe .no
+    cmp eax, 0x20                   ; a space is fine past the host (host_ok sees)
+    jb .no
     cmp eax, 0x7f
     je .no
     jmp .clean
@@ -824,6 +823,7 @@ identifier_taken:
 ; --------------------------------------------------------------------- API ----
 
 ; api_urls_create(): POST /api/user/urls
+extern hook_shorten, hook_flush
 FUNC api_urls_create
     push rbx
     push r12
@@ -1053,6 +1053,11 @@ FUNC api_urls_create
     call log_kv
     call log_end
 
+    lea rdi, [new_id]
+    mov rsi, [rbx + SB.ptr]
+    mov rdx, [rbx + SB.len]
+    call hook_shorten
+
     cmp qword [rsp + 32], 0
     je .json
     mov edi, 200
@@ -1128,6 +1133,7 @@ FUNC api_urls_create
     mov edi, 1000
     call api_error
 .out:
+    call hook_flush
     add rsp, 48
     pop r15
     pop r14

@@ -109,6 +109,7 @@ worker_main:
 
     SET_ACTION SIGINT, act_default
     SET_ACTION SIGTERM, act_default
+    SET_ACTION SIGCHLD, act_ignore   ; webhook senders are not waited for
     CHANGE_MASK SIG_UNBLOCK
 
     lea rdi, [worker_arena]

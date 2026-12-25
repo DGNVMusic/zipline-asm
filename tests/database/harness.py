@@ -1,9 +1,13 @@
 """A throwaway PostgreSQL in Docker, shared by the database and application tests."""
 
+import json
 import os
 import socket
 import subprocess
+import threading
 import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 IMAGE = os.environ.get("ZIPLINE_TEST_POSTGRES", "postgres:16")
 PASSWORD = "p@ss w:rd/%"
@@ -75,3 +79,71 @@ class Postgres:
             "SELECT name, hash, created_at, applied_at IS NULL FROM drizzle.__drizzle_migrations ORDER BY id",
         )
         return [row.split("|") for row in rows.splitlines()]
+
+
+class Request:
+    def __init__(self, method, path, headers, body):
+        self.method = method
+        self.path, _, query = path.partition("?")
+        self.query = dict(urllib.parse.parse_qsl(query, keep_blank_values=True))
+        self.headers = headers
+        self.body = body
+
+    @property
+    def json(self):
+        return json.loads(self.body)
+
+    @property
+    def form(self):
+        return dict(urllib.parse.parse_qsl(self.body.decode(), keep_blank_values=True))
+
+
+class Mock:
+    """An HTTP server that records what it is asked. `answer(request)` returns
+    (status, body) or (status, body, headers); a dict or list body is JSON."""
+
+    def __init__(self, answer=None):
+        self.requests = []
+        self.answer = answer or (lambda request: (200, {}))
+        self.arrived = threading.Condition()
+        mock = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def serve(self):
+                body = self.rfile.read(int(self.headers.get("content-length") or 0))
+                headers = {name.lower(): value for name, value in self.headers.items()}
+                request = Request(self.command, self.path, headers, body)
+                status, reply, *extra = mock.answer(request)
+                if isinstance(reply, (dict, list)):
+                    reply = json.dumps(reply).encode()
+                elif isinstance(reply, str):
+                    reply = reply.encode()
+                self.send_response(status)
+                for name, value in (extra[0] if extra else {}).items():
+                    self.send_header(name, value)
+                self.send_header("content-length", str(len(reply)))
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(reply)
+                with mock.arrived:
+                    mock.requests.append(request)
+                    mock.arrived.notify_all()
+
+            do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = serve
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def wait(self, count=1, timeout=20):
+        with self.arrived:
+            if not self.arrived.wait_for(lambda: len(self.requests) >= count, timeout):
+                raise AssertionError(f"{len(self.requests)} requests arrived, not {count}")
+        return self.requests
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()

@@ -26,12 +26,13 @@ import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "database"))
-from harness import IMAGE, SECRET, Postgres, docker, free_port  # noqa: E402
+from harness import IMAGE, SECRET, Mock, Postgres, docker, free_port  # noqa: E402
 
 sys.path.insert(0, HERE)
 from features import features  # noqa: E402
 from ctl import ctl  # noqa: E402
 from ratelimit import ratelimits  # noqa: E402
+from webhooks import ENV as HOOKS, webhooks  # noqa: E402
 
 BINARY = os.path.abspath(sys.argv[1])
 UPSTREAM = os.path.abspath(sys.argv[2])
@@ -560,6 +561,19 @@ def main():
                               {"NODE_ENV": "development", **on}))
             d.sides = tuple(sides)
             ratelimits(d)
+
+            # and once more, with every webhook set
+            for side in sides:
+                side.close()
+            hooked = os.path.join(directory, "hooked")
+            os.mkdir(hooked)
+            mocks = [Mock(), Mock()]
+            env = [{key: value.replace("MOCK", mock.url) for key, value in HOOKS.items()} for mock in mocks]
+            sides = [Side("rewrite", hooked, [BINARY], hooked, {"ZIPLINE_WORKERS": "2", **env[0]})]
+            sides.append(Side("upstream", hooked, ["node", "--import", "tsx", "./src/server"], copy,
+                              {"NODE_ENV": "development", **env[1]}))
+            d.sides = tuple(sides)
+            webhooks(d, mocks, multipart)
         finally:
             for side in sides:
                 side.close()

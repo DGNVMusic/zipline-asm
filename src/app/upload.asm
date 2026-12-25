@@ -30,6 +30,7 @@ extern fr_on, fr_id, fr_folder, fr_options, fr_info, fr_load, fr_hold, fr_takes,
 extern utf8_valid, st_chunks_enabled, client_address
 extern partial_hash, partial_claim, partial_begin, partial_claimed, partial_length, partial_chunks
 extern partial_path, partial_advance, partial_wait, partial_end, partial_reserved
+extern hook_upload, hook_flush, sb_init
 
 %define FILES_CAP   1000        ; per request
 %define NAME_BYTES  255
@@ -38,6 +39,7 @@ extern partial_path, partial_advance, partial_wait, partial_end, partial_reserve
 %define DOMAIN_MAX  1024        ; a longer Host header is not one
 %define TEXT_MAX    (4 << 20)   ; a text typed into the dashboard
 %define FIELD_MAX   4096
+%define LINK_MAX    4096        ; a domain and an encoded name fit
 
 struc FILE
     .filename resq 2            ; as sent
@@ -117,6 +119,7 @@ LSTR h_plast, "x-zipline-p-lastchunk"
 LSTR h_plength, "x-zipline-p-content-length"
 LSTR h_ptoken, "x-zipline-p-token"
 LSTR v_bytes, "bytes "
+LSTR v_raw, "/raw"
 LSTR m_token, "Partial upload token is invalid, expired, or already used"
 LSTR m_too_many, "Too many active partial uploads"
 LSTR m_no_chunks, "Chunks are not enabled"
@@ -197,6 +200,10 @@ pw_hash:     resb 128
 pw_len:      resq 1
 number:      resb 32
 number2:     resb 32
+link_sb:     resb SB_size      ; a stored file's addresses, for the webhooks
+link_buf:    resb LINK_MAX
+raw_sb:      resb SB_size
+raw_buf:     resb LINK_MAX
 
 section .text
 
@@ -2435,6 +2442,35 @@ copy_file:
     pop rbx
     ret
 
+; notify(FILE*): the webhooks for a file that has been stored
+notify:
+    push rbx
+    mov rbx, rdi
+    lea rdi, [link_sb]
+    lea rsi, [link_buf]
+    mov edx, LINK_MAX
+    call sb_init
+    mov rsi, rbx
+    call put_url
+    lea rdi, [raw_sb]
+    lea rsi, [raw_buf]
+    mov edx, LINK_MAX
+    call sb_init
+    call put_domain
+    lea rsi, [v_raw]
+    mov edx, v_raw_len
+    mov rcx, [rbx + FILE.name]
+    mov r8, [rbx + FILE.name + 8]
+    call put_path
+    mov rdi, [rbx + FILE.id]
+    mov rsi, [link_sb + SB.ptr]
+    mov rdx, [link_sb + SB.len]
+    mov rcx, [raw_sb + SB.ptr]
+    mov r8, [raw_sb + SB.len]
+    call hook_upload
+    pop rbx
+    ret
+
 ; store_files() -> 1 | 0 with the error replied
 ; Records of files that did not reach the disk are removed again.
 store_files:
@@ -2504,6 +2540,8 @@ store_files:
     mov rdx, [r12 + FILE.size]
     call log_kv_u64
     call log_end
+    mov rdi, r12
+    call notify
     inc rbx
     jmp .file
 .ok:
@@ -3494,6 +3532,7 @@ FUNC api_upload_partial
     call partial_run
     call remove_temps
     call partial_end
+    call hook_flush
     add rsp, 8
     ret
 
@@ -3502,5 +3541,6 @@ FUNC api_upload
     sub rsp, 8
     call upload_run
     call remove_temps
+    call hook_flush
     add rsp, 8
     ret

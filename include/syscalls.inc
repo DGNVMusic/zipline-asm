@@ -33,6 +33,7 @@
 %define SYS_bind            49
 %define SYS_listen          50
 %define SYS_setsockopt      54
+%define SYS_alarm           37
 %define SYS_fork            57
 %define SYS_wait4           61
 %define SYS_kill            62
@@ -41,6 +42,7 @@
 %define SYS_prctl           157
 %define SYS_clock_gettime   228
 %define SYS_exit_group      231
+%define SYS_close_range     436
 %define SYS_getdents64     217
 %define SYS_statfs          137
 %define SYS_openat          257

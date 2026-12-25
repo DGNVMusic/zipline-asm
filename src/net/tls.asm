@@ -1,5 +1,6 @@
-; TLS 1.3 client (RFC 8446), and nothing older. Key exchange is X25519; the
-; cipher suites are TLS_CHACHA20_POLY1305_SHA256 and TLS_AES_256_GCM_SHA384.
+; TLS 1.3 client (RFC 8446), and nothing older. Key exchange is X25519, or
+; P-256 for servers that are limited to it (PostgreSQL before 18); both shares
+; are offered at once, so no retry is ever needed. The cipher suites are TLS_CHACHA20_POLY1305_SHA256 and TLS_AES_256_GCM_SHA384.
 ; No session resumption, no client certificates.
 ;
 ; One connection is one mapping. Internal functions keep it in rbx.
@@ -13,7 +14,7 @@
 
 extern mem_copy, mem_eq, send_all, parse_ipv4, random_bytes, ct_eq, time_now
 extern sha256_desc, sha384_desc, hash_init, hash_update, hash_final, hash_oneshot, hmac
-extern hkdf_extract, tls_expand_label, x25519, x25519_base
+extern hkdf_extract, tls_expand_label, x25519, x25519_base, p256_public, p256_ecdh
 extern gcm_init, gcm_seal, gcm_open, chacha_seal, chacha_open
 extern x509_parse, x509_verify_chain, x509_verify_scheme, x509_message, store_default
 
@@ -35,6 +36,9 @@ extern x509_parse, x509_verify_chain, x509_verify_scheme, x509_message, store_de
 %define HS_CERT_VERIFY  15
 %define HS_FINISHED     20
 %define HS_KEY_UPDATE   24
+
+%define GROUP_P256      0x0017
+%define GROUP_X25519    0x001d
 
 %define SUITE_AES256    0x1302
 %define SUITE_CHACHA    0x1303
@@ -73,7 +77,10 @@ struc TLS
     .hash      resb 64
     .private   resb 32
     .public    resb 32
-    .shared    resb 32
+    .p256_private resb 32
+    .p256_public  resb 72
+    .group     resq 1                   ; the one the server chose
+    .shared    resb 72                  ; its share
     .session   resb 32
     .aead      resb GCM_size
     .nonce     resb 16
@@ -119,7 +126,7 @@ MESSAGE e_timeout,  "the TLS connection timed out"
 MESSAGE e_io,       "the TLS connection failed"
 MESSAGE e_protocol, "the server sent something that is not valid TLS 1.3"
 MESSAGE e_version,  "the server does not support TLS 1.3"
-MESSAGE e_group,    "the server does not accept an X25519 key exchange"
+MESSAGE e_group,    "the server accepts neither an X25519 nor a P-256 key exchange"
 MESSAGE e_alert,    "the server refused the TLS connection"
 MESSAGE e_record,   "a TLS record could not be decrypted"
 MESSAGE e_proof,    "the server did not prove that it holds its certificate's key"
@@ -653,7 +660,7 @@ client_hello:
     call mem_copy
     mov r12, rax
 .groups:
-    PUT 0, 10, 0, 4, 0, 2, 0, 0x1d          ; supported_groups: x25519
+    PUT 0, 10, 0, 6, 0, 4, 0, 0x1d, 0, 0x17 ; supported_groups
     PUT 0, 13, 0, 18                        ; signature_algorithms
     mov rdi, r12
     lea rsi, [schemes]
@@ -661,10 +668,17 @@ client_hello:
     call mem_copy
     mov r12, rax
     PUT 0, 43, 0, 3, 2, 3, 4                ; supported_versions: 1.3
-    PUT 0, 51, 0, 38, 0, 36, 0, 0x1d, 0, 32 ; key_share
+    PUT 0, 51, 0, 107, 0, 105               ; key_share
+    PUT 0, 0x1d, 0, 32
     mov rdi, r12
     lea rsi, [rbx + TLS.public]
     mov edx, 32
+    call mem_copy
+    mov r12, rax
+    PUT 0, 0x17, 0, 65
+    mov rdi, r12
+    lea rsi, [rbx + TLS.p256_public]
+    mov edx, 65
     call mem_copy
     mov r12, rax
     cmp qword [r13 + TLSOPT.alpn], 0
@@ -805,13 +819,27 @@ server_hello:
     or r14d, 1
     jmp .next_extension
 .share:
-    cmp eax, 36
+    cmp eax, 4
+    jb .protocol
+    movzx r15d, word [r12]                  ; group
+    ror r15w, 8
+    mov edx, 32
+    cmp r15d, GROUP_X25519
+    je .sized
+    mov edx, 65
+    cmp r15d, GROUP_P256
     jne .group
-    cmp dword [r12], 0x20001d00             ; x25519, 32 bytes
-    jne .group
+.sized:
+    lea edi, [rdx + 4]
+    cmp eax, edi
+    jne .protocol
+    movzx edi, word [r12 + 2]
+    ror di, 8
+    cmp edi, edx
+    jne .protocol
+    mov [rbx + TLS.group], r15
     lea rdi, [rbx + TLS.shared]
     lea rsi, [r12 + 4]
-    mov edx, 32
     push rax
     push rcx
     call mem_copy
@@ -1036,6 +1064,17 @@ handshake:
     lea rdi, [rbx + TLS.public]
     lea rsi, [rbx + TLS.private]
     call x25519_base
+.p256_key:                                  ; redrawn in the rare case it is >= n
+    lea rdi, [rbx + TLS.p256_private]
+    mov esi, 32
+    call random_bytes
+    test rax, rax
+    js .io
+    lea rdi, [rbx + TLS.p256_public]
+    lea rsi, [rbx + TLS.p256_private]
+    call p256_public
+    test rax, rax
+    jnz .p256_key
 
     ; a name that is an address is not sent
     mov rdi, [r13 + TLSOPT.name]
@@ -1087,9 +1126,17 @@ handshake:
     jne .protocol
 
     lea rdi, [rbx + TLS.tmp]
-    lea rsi, [rbx + TLS.private]
     lea rdx, [rbx + TLS.shared]
+    cmp qword [rbx + TLS.group], GROUP_P256
+    je .p256
+    lea rsi, [rbx + TLS.private]
     call x25519
+    jmp .agreed
+.p256:
+    lea rsi, [rbx + TLS.p256_private]
+    mov ecx, 65
+    call p256_ecdh
+.agreed:
     test rax, rax
     jnz .protocol
 

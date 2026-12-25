@@ -1,13 +1,16 @@
 ; Where the database is, from the same variables as upstream: DATABASE_URL, or
 ; all of DATABASE_{USERNAME,PASSWORD,HOST,PORT,NAME}. Each has a _FILE form.
 ;
-; Hosts are IPv4 addresses or "localhost" until the DNS client exists, and
-; connections are not encrypted until the TLS client does.
+; TLS follows upstream's driver (pg-connection-string): sslmode, ssl,
+; sslrootcert and uselibpqcompat in the URL, and PGSSLMODE when the URL says
+; nothing. prefer, require and verify-ca mean full verification unless
+; uselibpqcompat=true. Client certificates are not supported.
 
 %include "macros.inc"
 %include "db.inc"
+%include "net.inc"
 
-extern env_setting, parse_u64, parse_ipv4, mem_eq, find_byte
+extern env_setting, env_get, parse_u64, mem_eq, find_byte, mem_copy
 extern log_begin, log_msg, log_end
 extern db_conn_reset
 
@@ -22,24 +25,45 @@ LSTR n_port, "DATABASE_PORT"
 LSTR n_name, "DATABASE_NAME"
 LSTR scheme_long, "postgresql://"
 LSTR scheme_short, "postgres://"
-LSTR localhost, "localhost"
-LSTR k_sslmode, "sslmode="
+LSTR k_sslmode, "sslmode"
+LSTR k_sslrootcert, "sslrootcert"
+LSTR k_sslcert, "sslcert"
+LSTR k_sslkey, "sslkey"
+LSTR k_ssl, "ssl"
+LSTR k_compat, "uselibpqcompat"
+LSTR n_pgsslmode, "PGSSLMODE"
+LSTR v_disable, "disable"
+LSTR v_prefer, "prefer"
 LSTR v_require, "require"
 LSTR v_verify_ca, "verify-ca"
 LSTR v_verify_full, "verify-full"
 LSTR v_no_verify, "no-verify"
+LSTR v_true, "true"
+LSTR v_false, "false"
+LSTR v_one, "1"
+LSTR v_zero, "0"
 LSTR log_name, "config"
 LSTR e_url, "DATABASE_URL must look like postgresql://user:password@host:port/database"
-LSTR e_host, "the database host must be an IPv4 address or localhost (DNS is not supported yet)"
+LSTR e_host, "the database host must be a host name or an IPv4 address"
 LSTR e_port, "the database port must be between 1 and 65535"
-LSTR e_tls, "TLS database connections are not supported yet (remove sslmode)"
+LSTR e_client, "client certificates for the database (sslcert, sslkey) are not supported"
+LSTR e_verify_ca, "sslmode=verify-ca needs sslrootcert"
 LSTR e_partial, "set DATABASE_URL, or all of DATABASE_USERNAME, DATABASE_PASSWORD, DATABASE_HOST, DATABASE_PORT and DATABASE_NAME"
 
 section .bss align=8
 global cfg_db, cfg_db_enabled
 cfg_db:         resb DBCFG_size
 cfg_db_enabled: resq 1
-decoded:        resb URL_MAX + 4
+decoded:        resb URL_MAX + 16
+; what the query of the URL said
+struc Q
+    .ssl      resq 2                ; (pointer, length) each; pointer 0 if absent
+    .mode     resq 2
+    .root     resq 2
+    .client   resq 2
+    .compat   resq 2
+endstruc
+query:          resb Q_size
 
 section .text
 
@@ -69,6 +93,8 @@ hex_digit:                          ; al -> 0..15, CF set if not a hex digit
 ; decode(rdi = out, rsi = text, rdx = len) -> rax = length | -1, rdi advanced
 ; Percent-decoding. A NUL cannot be sent to the server, so %00 is refused.
 decode:
+    xor r10d, r10d
+decode_as:                          ; r10b: what + stands for, 0 for itself
     mov r8, rdi
     lea r9, [rsi + rdx]
 .next:
@@ -76,6 +102,13 @@ decode:
     jae .done
     mov al, [rsi]
     inc rsi
+    cmp al, '+'
+    jne .percent
+    test r10b, r10b
+    jz .put
+    mov al, r10b
+    jmp .put
+.percent:
     cmp al, '%'
     jne .put
     lea rcx, [rsi + 2]
@@ -105,18 +138,76 @@ decode:
     mov rax, -1
     ret
 
-; host_address(ptr, len) -> address in network byte order | -EINVAL
-host_address:
-    push rdi
-    push rsi
-    lea rdx, [localhost]
-    mov ecx, localhost_len
+; host_name(rsi, rdx) -> 0 | CF set: anything but an IPv6 address
+host_name:
+    test rdx, rdx
+    jz .bad
+    xor ecx, ecx
+.next:
+    cmp rcx, rdx
+    jae .ok
+    cmp byte [rsi + rcx], ':'
+    je .bad
+    cmp byte [rsi + rcx], '['
+    je .bad
+    inc rcx
+    jmp .next
+.ok:
+    clc
+    ret
+.bad:
+    stc
+    ret
+
+; IS_VALUE pointer, length, constant -> eax 1 | 0
+%macro IS_VALUE 3
+    mov rdi, %1
+    mov rsi, %2
+    lea rdx, [%3]
+    mov ecx, %3_len
     call mem_eq
-    pop rsi
-    pop rdi
+%endmacro
+
+; env_mode(rbx = cfg): PGSSLMODE, which speaks when the URL does not
+env_mode:
+    push r12
+    push r13
+    sub rsp, 8
+    lea rdi, [n_pgsslmode]
+    mov esi, n_pgsslmode_len
+    call env_get
+    test rax, rax
+    jz .out
+    mov r12, rax
+    mov r13, rdx
+    IS_VALUE r12, r13, v_no_verify
     test eax, eax
-    jz parse_ipv4
-    mov eax, 0x0100007f             ; 127.0.0.1
+    jnz .unverified
+%macro ON_MODE 1
+    IS_VALUE r12, r13, %1
+    test eax, eax
+    jnz .on
+%endmacro
+    ON_MODE v_prefer
+    ON_MODE v_require
+    ON_MODE v_verify_ca
+    ON_MODE v_verify_full
+    jmp .out
+.unverified:
+    mov qword [rbx + DBCFG.verify], TLS_VERIFY_NONE
+.on:
+    mov qword [rbx + DBCFG.tls], 1
+.out:
+    add rsp, 8
+    pop r13
+    pop r12
+    ret
+
+; tls_defaults(rbx = cfg)
+tls_defaults:
+    mov qword [rbx + DBCFG.tls], 0
+    mov qword [rbx + DBCFG.verify], TLS_VERIFY_FULL
+    mov qword [rbx + DBCFG.rootcert], 0
     ret
 
 ; last_byte(ptr, len, byte) -> index | -1
@@ -225,6 +316,10 @@ FUNC db_url_parse
 
     ; host[:port]
     lea r12, [r12 + r15 + 1]
+    cmp r12, r14
+    jae .bad_host
+    cmp byte [r12], '['                ; an IPv6 literal
+    je .bad_host
     mov rdi, r12
     mov rsi, r14
     sub rsi, r12
@@ -246,12 +341,20 @@ FUNC db_url_parse
     jz .bad_port
     mov [rbx + DBCFG.port], rax
 .host:
-    mov rdi, r12
-    mov rsi, r15
-    call host_address
+    mov rax, [rbx + DBCFG.name]     ; next free byte of .decoded
+    mov [rbx + DBCFG.host], rax
+    mov rdi, rax
+    mov rsi, r12
+    mov rdx, r15
+    call decode
     test rax, rax
     js .bad_host
-    mov [rbx + DBCFG.addr], rax
+    mov [rbx + DBCFG.host_len], rax
+    mov [rbx + DBCFG.name], rdi
+    mov rsi, [rbx + DBCFG.host]
+    mov rdx, rax
+    call host_name
+    jc .bad_host
 
     ; [/database][?query]
     mov r12, r14
@@ -289,47 +392,165 @@ FUNC db_url_parse
     mov rax, [rbx + DBCFG.user_len]
     mov [rbx + DBCFG.name_len], rax
 
-.query:                             ; only sslmode matters
-    lea rax, [r12 + k_sslmode_len]
-    cmp rax, r13
-    ja .ok
-    mov rdi, r12
-    mov esi, k_sslmode_len
-    lea rdx, [k_sslmode]
-    mov ecx, k_sslmode_len
-    call mem_eq
-    test eax, eax
-    jnz .sslmode
+.query:                             ; r12 = at the database name's end
+    call tls_defaults
+    lea rdi, [query]
+    xor eax, eax
+    mov ecx, Q_size / 8
+    rep stosq
+    ; Values are decoded into the free end of .decoded: past the host, and past
+    ; the name unless that is the user's.
+    mov r14, [rbx + DBCFG.host]
+    add r14, [rbx + DBCFG.host_len]
+    mov rax, [rbx + DBCFG.name]
+    add rax, [rbx + DBCFG.name_len]
+    cmp r14, rax
+    cmovb r14, rax
+.scan_query:
+    cmp r12, r13
+    jae .apply
+    cmp byte [r12], '?'
+    je .pair
     inc r12
-    jmp .query
-.sslmode:
-    add r12, k_sslmode_len
-    mov rdi, r12
-    mov rsi, r13
-    sub rsi, r12
-    mov edx, '&'
-    call find_byte
-    test rax, rax
-    jns .have_value
-    mov rax, r13
-    sub rax, r12
-.have_value:
-    mov r15, rax
-%macro TLS_MODE 1
+    jmp .scan_query
+.pair:
+    inc r12                         ; past ? or &
+    cmp r12, r13
+    jae .apply
+    mov r15, r12                    ; the end of this pair
+.pair_end:
+    cmp r15, r13
+    jae .split
+    cmp byte [r15], '&'
+    je .split
+    cmp byte [r15], '#'
+    je .split
+    inc r15
+    jmp .pair_end
+.split:
     mov rdi, r12
     mov rsi, r15
-    lea rdx, [%1]
-    mov ecx, %1_len
-    call mem_eq
+    sub rsi, r12
+    mov edx, '='
+    call find_byte
+    test rax, rax
+    js .next_pair                   ; no value says nothing
+    push rax                        ; key length
+    push rax
+%macro KEY 2
+    mov rax, [rsp]
+    IS_VALUE r12, rax, %1
     test eax, eax
-    jnz .tls
+    mov r8d, %2
+    jnz .wanted
 %endmacro
-    TLS_MODE v_require
-    TLS_MODE v_verify_ca
-    TLS_MODE v_verify_full
-    TLS_MODE v_no_verify
+    KEY k_ssl, Q.ssl
+    KEY k_sslmode, Q.mode
+    KEY k_sslrootcert, Q.root
+    KEY k_sslcert, Q.client
+    KEY k_sslkey, Q.client
+    KEY k_compat, Q.compat
+    add rsp, 16
+    jmp .next_pair
+.wanted:
+    pop rax
+    add rsp, 8
+    lea rsi, [r12 + rax + 1]
+    mov rdx, r15
+    sub rdx, rsi
+    push r8
+    push r8
+    mov rdi, r14
+    mov r10d, ' '
+    call decode_as
+    pop r8
+    add rsp, 8
+    test rax, rax
+    js .bad_url
+    mov [query + r8], r14
+    mov [query + r8 + 8], rax
+    mov byte [rdi], 0
+    lea r14, [rdi + 1]
+.next_pair:
+    mov r12, r15
+    cmp r12, r13
+    jae .apply
+    cmp byte [r12], '&'
+    je .pair
+
+.apply:
+    cmp qword [query + Q.client + 8], 0
+    jne .client
+    mov rax, [query + Q.mode + 8]
+    or rax, [query + Q.root + 8]
+    jnz .object
+    cmp qword [query + Q.ssl], 0
+    je .unsaid
+    IS_VALUE [query + Q.ssl], [query + Q.ssl + 8], v_false
+    test eax, eax
+    jnz .ok
+    IS_VALUE [query + Q.ssl], [query + Q.ssl + 8], v_zero
+    test eax, eax
+    jnz .ok
+    cmp qword [query + Q.ssl + 8], 0
+    je .ok
+    mov qword [rbx + DBCFG.tls], 1
+    IS_VALUE [query + Q.ssl], [query + Q.ssl + 8], v_no_verify
+    test eax, eax
+    jz .ok
+    mov qword [rbx + DBCFG.verify], TLS_VERIFY_NONE
+    jmp .ok
+.unsaid:
+    call env_mode
+    jmp .ok
+.object:
+    mov qword [rbx + DBCFG.tls], 1
+    cmp qword [query + Q.root + 8], 0
+    je .modes
+    mov rax, [query + Q.root]
+    mov [rbx + DBCFG.rootcert], rax
+.modes:
+%macro MODE 2
+    IS_VALUE [query + Q.mode], [query + Q.mode + 8], %1
+    test eax, eax
+    jnz %2
+%endmacro
+    cmp qword [query + Q.mode + 8], 0
+    je .ok
+    MODE v_disable, .off
+    IS_VALUE [query + Q.compat], [query + Q.compat + 8], v_true
+    test eax, eax
+    jnz .libpq
+    MODE v_no_verify, .unverified
+    jmp .ok
+.libpq:
+    MODE v_prefer, .unverified
+    MODE v_require, .libpq_require
+    MODE v_verify_ca, .libpq_ca
+    jmp .ok
+.libpq_require:
+    cmp qword [rbx + DBCFG.rootcert], 0
+    je .unverified
+    mov qword [rbx + DBCFG.verify], TLS_VERIFY_CA
+    jmp .ok
+.libpq_ca:
+    cmp qword [rbx + DBCFG.rootcert], 0
+    je .no_root
+    mov qword [rbx + DBCFG.verify], TLS_VERIFY_CA
+    jmp .ok
+.unverified:
+    mov qword [rbx + DBCFG.verify], TLS_VERIFY_NONE
+    jmp .ok
+.off:
+    mov qword [rbx + DBCFG.tls], 0
 .ok:
     xor eax, eax
+    jmp .out
+.client:
+    ERR e_client
+    jmp .out
+.no_root:
+    ERR e_verify_ca
     jmp .out
 .bad_url:
     ERR e_url
@@ -340,8 +561,6 @@ FUNC db_url_parse
 .bad_port:
     ERR e_port
     jmp .out
-.tls:
-    ERR e_tls
 .out:
     pop r15
     pop r14
@@ -415,12 +634,14 @@ FUNC db_settings
     STORE DBCFG.user, 0
     STORE DBCFG.pass, 1
     STORE DBCFG.name, 4
-    mov rdi, [rsp + 32]
-    mov rsi, [rsp + 40]
-    call host_address
-    test rax, rax
-    js .bad_host
-    mov [cfg_db + DBCFG.addr], rax
+    STORE DBCFG.host, 2
+    mov rsi, [rsp + 32]
+    mov rdx, [rsp + 40]
+    call host_name
+    jc .bad_host
+    lea rbx, [cfg_db]
+    call tls_defaults
+    call env_mode
     mov rdi, [rsp + 48]
     mov rsi, [rsp + 56]
     call parse_u64

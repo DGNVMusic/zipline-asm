@@ -1,8 +1,9 @@
 ; Structures shared by the PostgreSQL client.
 
-; Where the database is. Strings are slices; .addr is in network byte order.
+; Where the database is and how to talk to it. Strings are slices.
 struc DBCFG
-    .addr     resq 1
+    .host     resq 1          ; name or IPv4 address
+    .host_len resq 1
     .port     resq 1
     .user     resq 1
     .user_len resq 1
@@ -11,6 +12,9 @@ struc DBCFG
     .name     resq 1
     .name_len resq 1
     .timeout  resq 1          ; seconds per socket operation
+    .tls      resq 1          ; 1 to encrypt
+    .verify   resq 1          ; TLS_VERIFY_* (net.inc)
+    .rootcert resq 1          ; path of a CA file to trust instead, 0 for none
 endstruc
 
 %define PG_BUF 8192
@@ -20,6 +24,7 @@ endstruc
 ; reported the error (empty otherwise) and .msg says what went wrong.
 struc PG
     .fd       resq 1          ; -1 when closed
+    .tls      resq 1          ; the TLS state, 0 for a plain connection
     .rpos     resq 1
     .rlen     resq 1
     .wlen     resq 1

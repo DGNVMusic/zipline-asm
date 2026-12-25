@@ -10,6 +10,7 @@ extern sha1_desc, sha256_desc, sha384_desc, sha512_desc, hash_oneshot, hmac, pbk
 extern secret_encrypt, secret_decrypt, token_create, token_encrypt, token_decrypt
 extern password_hash, password_verify, argon2id, b64_encode, b64_decode, fmt_u64
 extern x25519, chacha_seal, chacha_open
+extern p256_public, p256_ecdh
 extern ecdsa_p256_verify, ecdsa_p384_verify, rsa_pkcs1_verify, rsa_pss_verify
 
 %define IN_MAX  (1 << 20)
@@ -108,6 +109,8 @@ _start:
     OP 'O', .open
     OP 'V', .ecdsa
     OP 'R', .rsa
+    OP 'K', .p256_public
+    OP 'k', .p256_ecdh
     jmp .fail
 
 .hash:
@@ -243,6 +246,24 @@ _start:
     test rax, rax
     js .fail
     jmp .emit_r15
+.p256_public:                       ; scalar
+    lea rdi, [output]
+    mov rsi, [fptr]
+    call p256_public
+    mov r15d, 65
+    test rax, rax
+    jz .emit_r15
+    jmp .fail
+.p256_ecdh:                         ; scalar, point
+    lea rdi, [output]
+    mov rsi, [fptr]
+    mov rdx, [fptr + 8]
+    mov rcx, [flen + 8]
+    call p256_ecdh
+    mov r15d, 32
+    test rax, rax
+    jz .emit_r15
+    jmp .fail
 .x25519:                            ; scalar, point
     lea rdi, [output]
     mov rsi, [fptr]

@@ -2,6 +2,9 @@
 %include "structs.inc"
 %include "crypto.inc"
 %include "db.inc"
+%include "net.inc"
+
+extern cstr_len
 %include "test.inc"
 
 extern arena_init, arena_reset, sb_init
@@ -112,6 +115,13 @@ FUNC test_scram
     CHECK_EQ eax, 1
 %endmacro
 
+%macro TLS_IS 3                     ; url, .tls, .verify
+    URL %1
+    CHECK_EQ rax, 0
+    CHECK_EQ qword [cfg + DBCFG.tls], %2
+    CHECK_EQ qword [cfg + DBCFG.verify], %3
+%endmacro
+
 FUNC test_db_url
     push r12
     push r13
@@ -121,8 +131,8 @@ FUNC test_db_url
     FIELD_IS DBCFG.pass, "p:a@ss"
     FIELD_IS DBCFG.name, "my db"
     CHECK_EQ qword [cfg + DBCFG.port], 6000
-    mov eax, 0x0302010a
-    CHECK_EQ qword [cfg + DBCFG.addr], rax
+    FIELD_IS DBCFG.host, "10.1.2.3"
+    CHECK_EQ qword [cfg + DBCFG.tls], 0
 
     URL "postgres://solo@localhost"
     CHECK_EQ rax, 0
@@ -138,13 +148,58 @@ FUNC test_db_url
 
     BAD_URL "mysql://u:p@127.0.0.1/d"
     BAD_URL "postgresql://127.0.0.1/d"
-    BAD_URL "postgresql://u:p@db.example.com/d"
+    BAD_URL "postgresql://u:p@/d"
+    BAD_URL "postgresql://u:p@[::1]/d"
     BAD_URL "postgresql://u:p@127.0.0.1:0/d"
     BAD_URL "postgresql://u:p@127.0.0.1:70000/d"
     BAD_URL "postgresql://u:p%00@127.0.0.1/d"
     BAD_URL "postgresql://u:p%4@127.0.0.1/d"
-    BAD_URL "postgresql://u:p@127.0.0.1/d?sslmode=require"
-    BAD_URL "postgresql://u:p@127.0.0.1/d?a=1&sslmode=verify-full&b=2"
+    BAD_URL "postgresql://u:p@h/d?sslcert=/tmp/c.pem"
+    BAD_URL "postgresql://u:p@h/d?uselibpqcompat=true&sslmode=verify-ca"
+
+    URL "postgresql://u:p@db.example.com:6432/d?a=1&sslmode=require&b=2"
+    CHECK_EQ rax, 0
+    FIELD_IS DBCFG.host, "db.example.com"
+    FIELD_IS DBCFG.name, "d"
+    CHECK_EQ qword [cfg + DBCFG.port], 6432
+    CHECK_EQ qword [cfg + DBCFG.tls], 1
+    CHECK_EQ qword [cfg + DBCFG.verify], TLS_VERIFY_FULL
+    CHECK_EQ qword [cfg + DBCFG.rootcert], 0
+
+    TLS_IS "postgres://u:p@h/d?sslmode=disable&sslrootcert=/ca", 0, TLS_VERIFY_FULL
+    TLS_IS "postgres://u:p@h/d?sslmode=prefer", 1, TLS_VERIFY_FULL
+    TLS_IS "postgres://u:p@h/d?sslmode=verify-ca", 1, TLS_VERIFY_FULL
+    TLS_IS "postgres://u:p@h/d?sslmode=no-verify", 1, TLS_VERIFY_NONE
+    TLS_IS "postgres://u:p@h/d?sslmode=something", 1, TLS_VERIFY_FULL
+    TLS_IS "postgres://u:p@h/d?ssl=true", 1, TLS_VERIFY_FULL
+    TLS_IS "postgres://u:p@h/d?ssl=1", 1, TLS_VERIFY_FULL
+    TLS_IS "postgres://u:p@h/d?ssl=0", 0, TLS_VERIFY_FULL
+    TLS_IS "postgres://u:p@h/d?ssl=no-verify", 1, TLS_VERIFY_NONE
+    TLS_IS "postgres://u:p@h/d?uselibpqcompat=true&sslmode=prefer", 1, TLS_VERIFY_NONE
+    TLS_IS "postgres://u:p@h/d?uselibpqcompat=true&sslmode=require", 1, TLS_VERIFY_NONE
+    TLS_IS "postgres://u:p@h/d?sslmode=require&uselibpqcompat=true&sslrootcert=/ca", 1, TLS_VERIFY_CA
+    TLS_IS "postgres://u:p@h/d?uselibpqcompat=true&sslmode=verify-full", 1, TLS_VERIFY_FULL
+    TLS_IS "postgres://u:p@h?sslmode=require", 1, TLS_VERIFY_FULL
+
+    URL "postgres://u:p@h/d?sslrootcert=%2Ftmp%2Fmy+ca.pem#x"
+    CHECK_EQ rax, 0
+    CHECK_EQ qword [cfg + DBCFG.tls], 1
+    mov rdi, [cfg + DBCFG.rootcert]
+    call cstr_len
+    mov r12, [cfg + DBCFG.rootcert]
+    mov r13, rax
+    CHECK_BYTES r12, r13, "/tmp/my ca.pem"
+    FIELD_IS DBCFG.user, "u"
+    FIELD_IS DBCFG.name, "d"
+
+    ; with no database name the user's is used, and nothing overwrites it
+    URL "postgres://user:secret@h?sslrootcert=/a/long/path/to/a/ca.pem"
+    CHECK_EQ rax, 0
+    FIELD_IS DBCFG.user, "user"
+    FIELD_IS DBCFG.pass, "secret"
+    FIELD_IS DBCFG.name, "user"
+    FIELD_IS DBCFG.host, "h"
+
     BAD_URL "pglite:///tmp/x"
     pop r13
     pop r12

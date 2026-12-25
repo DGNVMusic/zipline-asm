@@ -9,6 +9,7 @@
 
 extern hex_encode, hex_decode
 extern x25519, x25519_base
+extern p256_public, p256_ecdh
 extern chacha20_xor, poly1305, chacha_seal, chacha_open
 extern sha256_desc, hash_oneshot, hkdf_extract, hkdf_expand, tls_expand_label
 extern sha384_desc, sha512_desc
@@ -30,6 +31,12 @@ guard:  resb ARENA_size
 hexbuf: resb 4096
 out1:   resb 1024
 out2:   resb 1024
+key_a:    resb 32
+key_b:    resb 32
+zero_key: resb 32
+point_a:  resb 72
+point_b:  resb 72
+shared_p: resb 32
 
 section .text
 
@@ -67,6 +74,52 @@ section .text
     CHECK_EQ rax, 0
     CHECK_HEX out1, 32, %3
 %endmacro
+
+; RFC 5903, section 8.1
+FUNC test_p256_ecdh
+    push r12
+    sub rsp, 8
+    DECODE key_a, "c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433"
+    DECODE key_b, "c6ef9c5d78ae012a011164acb397ce2088685d8f06bf9be0b283ab46476bee53"
+    lea rdi, [point_a]
+    lea rsi, [key_a]
+    call p256_public
+    CHECK_EQ rax, 0
+    CHECK_HEX point_a, 65, "04dad0b65394221cf9b051e1feca5787d098dfe637fc90b9ef945d0c37725811805271a0461cdb8252d61f1c456fa3e59ab1f45b33accf5f58389e0577b8990bb3"
+    lea rdi, [point_b]
+    lea rsi, [key_b]
+    call p256_public
+    CHECK_EQ rax, 0
+    CHECK_HEX point_b, 65, "04d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf6356fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab"
+    lea rdi, [shared_p]
+    lea rsi, [key_a]
+    lea rdx, [point_b]
+    mov ecx, 65
+    call p256_ecdh
+    CHECK_EQ rax, 0
+    CHECK_HEX shared_p, 32, "d6840f6b42f6edafd13116e0e12565202fef8e9ece7dce03812464d04b9442de"
+    lea rdi, [shared_p]
+    lea rsi, [key_b]
+    lea rdx, [point_a]
+    mov ecx, 65
+    call p256_ecdh
+    CHECK_EQ rax, 0
+    CHECK_HEX shared_p, 32, "d6840f6b42f6edafd13116e0e12565202fef8e9ece7dce03812464d04b9442de"
+    ; a point off the curve, and a scalar of zero
+    xor byte [point_a + 64], 1
+    lea rdi, [shared_p]
+    lea rsi, [key_b]
+    lea rdx, [point_a]
+    mov ecx, 65
+    call p256_ecdh
+    CHECK_EQ rax, -EBADMSG
+    lea rdi, [point_a]
+    lea rsi, [zero_key]
+    call p256_public
+    CHECK_EQ rax, -EBADMSG
+    add rsp, 8
+    pop r12
+    ret
 
 FUNC test_x25519
     push r12

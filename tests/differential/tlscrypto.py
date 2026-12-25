@@ -77,6 +77,36 @@ def x25519():
             check(f"wycheproof x25519 {test['tcId']}", got, want)
 
 
+def p256():
+    order = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
+    uncompressed = (serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    scalars = [1, 2, 3, order - 1, order - 2] + [RANDOM.randrange(1, order) for _ in range(150)]
+    for n, value in enumerate(scalars):
+        key = ec.derive_private_key(value, ec.SECP256R1())
+        scalar = value.to_bytes(32, "big")
+        check(f"p256 public {n}", run("K", scalar), key.public_key().public_bytes(*uncompressed))
+        peer = ec.generate_private_key(ec.SECP256R1()).public_key()
+        check(f"p256 exchange {n}", run("k", scalar, peer.public_bytes(*uncompressed)),
+              key.exchange(ec.ECDH(), peer))
+    for value in (0, order, order + 1, 2 ** 256 - 1):
+        check(f"p256 scalar out of range {value:x}", run("K", value.to_bytes(32, "big")), None)
+    good = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(*uncompressed)
+    one = (1).to_bytes(32, "big")
+    off_curve = good[:64] + bytes([good[64] ^ 1])
+    for bad in (off_curve, good[:64], good + b"\0", b"\x02" + good[1:33], bytes(65),
+                b"\x04" + b"\xff" * 64):
+        check(f"p256 bad point {bad[:4].hex()}", run("k", one, bad), None)
+    if VECTORS:
+        for _, test in vectors("ecdh_secp256r1_ecpoint_test"):
+            scalar = int(test["private"], 16).to_bytes(32, "big")
+            point = bytes.fromhex(test["public"])
+            got = run("k", scalar, point)
+            if test["result"] == "valid":
+                check(f"wycheproof p256 {test['tcId']}", got, bytes.fromhex(test["shared"]))
+            elif test["result"] == "invalid":
+                check(f"wycheproof p256 {test['tcId']}", got, None)
+
+
 def chacha20_poly1305():
     sizes = [0, 1, 15, 16, 17, 63, 64, 65, 127, 128, 129, 1000, 16384, 16385, 100000]
     for size in sizes:
@@ -158,6 +188,7 @@ def signatures():
 
 
 x25519()
+p256()
 chacha20_poly1305()
 signatures()
 

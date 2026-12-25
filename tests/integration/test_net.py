@@ -582,10 +582,16 @@ class Tls(unittest.TestCase):
         self.assertEqual(result.stderr, b"")
         self.assertIn(b"no client certificate available", result.stdout)
 
-    def test_a_server_without_x25519(self):
-        result = self.page(self.openssl(None, "-groups", "P-256"))
+    def test_either_key_exchange(self):
+        for group in ("X25519", "P-256"):
+            result = self.page(self.openssl(None, "-groups", group))
+            self.assertEqual(result.stderr, b"", group)
+            self.assertIn(b"New, TLSv1.3", result.stdout)
+
+    def test_no_shared_group(self):
+        result = self.page(self.openssl(None, "-groups", "P-384"))
         self.assertEqual(result.returncode, 1)
-        self.assertRegex(result.stderr.decode(), "X25519|refused")
+        self.assertRegex(result.stderr.decode(), "neither|refused")
 
 
 class Web:

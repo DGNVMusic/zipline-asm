@@ -9,8 +9,11 @@
 %include "structs.inc"
 %include "crypto.inc"
 %include "db.inc"
+%include "net.inc"
 
 extern mem_copy, send_all, arena_alloc, cstr_len
+extern dns_resolve, tcp_connect, tls_open, tls_read, tls_write, tls_close
+extern tls_error, tls_error_len, store_new, store_add_file, store_free
 extern scram_init, scram_first, scram_final, scram_verify
 
 %define BODY_MAX  (16 << 20)        ; largest message accepted
@@ -27,6 +30,9 @@ LSTR msg_protocol, "unexpected message from the database server"
 LSTR msg_auth_method, "the server asks for an authentication method that is not supported (use scram-sha-256)"
 LSTR msg_auth_proof, "the server did not prove that it knows the password"
 LSTR msg_memory, "query result does not fit in memory"
+LSTR msg_no_tls, "the database server does not accept TLS connections (enable ssl on it, or remove sslmode)"
+LSTR msg_rootcert, "the sslrootcert file could not be loaded"
+ssl_request: db 0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f
 
 section .text
 
@@ -40,6 +46,12 @@ pg_set_msg:
     jmp mem_copy
 
 pg_drop:                            ; close the socket
+    mov rdi, [rbx + PG.tls]
+    test rdi, rdi
+    jz .socket
+    mov qword [rbx + PG.tls], 0
+    call tls_close
+.socket:
     mov rdi, [rbx + PG.fd]
     test rdi, rdi
     js .done
@@ -69,6 +81,15 @@ FAILURE pg_protocol_error, EPROTO, msg_protocol
 
 ; --------------------------------------------------------------- writing ----
 
+; pg_send(rsi = bytes, rdx = length) -> 0 | -errno
+pg_send:
+    mov rdi, [rbx + PG.tls]
+    test rdi, rdi
+    jnz tls_write
+    mov rdi, [rbx + PG.fd]
+    xor ecx, ecx
+    jmp send_all
+
 ; pg_put(rsi = bytes, rdx = length): buffered; errors surface at pg_flush
 pg_put:
     mov rax, PG_BUF
@@ -87,9 +108,7 @@ pg_put:
     pop rsi
     cmp rdx, PG_BUF
     jbe pg_put
-    mov rdi, [rbx + PG.fd]
-    xor ecx, ecx
-    call send_all
+    call pg_send
     test rax, rax
     jns .done
     mov [rbx + PG.werr], rax
@@ -103,10 +122,8 @@ pg_drain:                           ; send what is buffered
     jz .done
     cmp qword [rbx + PG.werr], 0
     jne .done
-    mov rdi, [rbx + PG.fd]
     lea rsi, [rbx + PG.wbuf]
-    xor ecx, ecx
-    call send_all
+    call pg_send
     test rax, rax
     jns .done
     mov [rbx + PG.werr], rax
@@ -189,12 +206,21 @@ pg_read:
     rep movsb
     jmp .loop
 .fill:
+    mov rdi, [rbx + PG.tls]
+    test rdi, rdi
+    jz .plain
+    lea rsi, [rbx + PG.rbuf]
+    mov edx, PG_BUF
+    call tls_read
+    jmp .got
+.plain:
     mov rdi, [rbx + PG.fd]
     lea rsi, [rbx + PG.rbuf]
     mov edx, PG_BUF
     SYSCALL SYS_read
     cmp rax, -EINTR
     je .fill
+.got:
     test rax, rax
     jle .fail
     mov [rbx + PG.rlen], rax
@@ -337,19 +363,101 @@ pg_error:
 
 ; --------------------------------------------------------------- connect ----
 
-; set_timeout(option): from cfg in r12
-pg_set_timeout:
-    sub rsp, 16
-    mov rax, [r12 + DBCFG.timeout]
-    mov [rsp], rax
-    mov qword [rsp + 8], 0
-    mov edx, edi
+
+; pg_start_tls(cfg in r12) -> 0 | -errno: ask the server for TLS (SSLRequest),
+; then negotiate it. The reply is read one byte at a time, so nothing that
+; arrives in the clear can be taken for part of the encrypted stream.
+pg_start_tls:
+    push r13
+    push r14
+    sub rsp, TLSOPT_size + 8
+    xor r14d, r14d                  ; the store made for sslrootcert
     mov rdi, [rbx + PG.fd]
-    mov esi, SOL_SOCKET
-    mov r10, rsp
-    mov r8d, 16
-    SYSCALL SYS_setsockopt
-    add rsp, 16
+    lea rsi, [ssl_request]
+    mov edx, 8
+    xor ecx, ecx
+    call send_all
+    test rax, rax
+    js .broken
+.reply:
+    mov rdi, [rbx + PG.fd]
+    mov rsi, rsp
+    mov edx, 1
+    SYSCALL SYS_read
+    cmp rax, -EINTR
+    je .reply
+    cmp rax, 1
+    jne .broken
+    cmp byte [rsp], 'N'
+    je .refused
+    cmp byte [rsp], 'S'
+    jne .broken
+
+    mov rax, [r12 + DBCFG.host]
+    mov [rsp + TLSOPT.name], rax
+    mov rax, [r12 + DBCFG.host_len]
+    mov [rsp + TLSOPT.name_len], rax
+    mov rax, [r12 + DBCFG.verify]
+    mov [rsp + TLSOPT.verify], rax
+    mov qword [rsp + TLSOPT.store], 0
+    mov qword [rsp + TLSOPT.alpn], 0
+    mov qword [rsp + TLSOPT.alpn_len], 0
+    cmp qword [r12 + DBCFG.rootcert], 0
+    je .open
+    cmp qword [r12 + DBCFG.verify], TLS_VERIFY_NONE
+    je .open
+    call store_new
+    test rax, rax
+    js .no_roots
+    mov r14, rax
+    mov rdi, rax
+    mov rsi, [r12 + DBCFG.rootcert]
+    call store_add_file
+    test rax, rax
+    jle .no_roots
+    mov [rsp + TLSOPT.store], r14
+.open:
+    mov rdi, [rbx + PG.fd]
+    mov rsi, rsp
+    call tls_open
+    test rax, rax
+    js .failed
+    mov [rbx + PG.tls], rax
+    xor r13d, r13d
+    jmp .done
+.failed:
+    mov rsi, [tls_error]
+    mov rdx, [tls_error_len]
+    call pg_fatal
+    mov r13, rax
+    jmp .done
+.refused:
+    mov rax, -EACCES
+    lea rsi, [msg_no_tls]
+    mov edx, msg_no_tls_len
+    jmp .fail
+.no_roots:
+    mov rax, -EACCES
+    lea rsi, [msg_rootcert]
+    mov edx, msg_rootcert_len
+    jmp .fail
+.broken:
+    mov rax, -EPROTO
+    lea rsi, [msg_protocol]
+    mov edx, msg_protocol_len
+.fail:
+    call pg_fatal
+    mov r13, rax
+.done:
+    test r14, r14
+    jz .out
+    mov rdi, r14
+    call store_free
+.out:
+    mov rax, r13
+    add rsp, TLSOPT_size + 8
+    pop r14
+    pop r13
     ret
 
 struc CN
@@ -371,6 +479,7 @@ FUNC pg_connect
     mov rbx, rdi
     mov r12, rsi
     mov qword [rbx + PG.fd], -1
+    mov qword [rbx + PG.tls], 0
     mov qword [rbx + PG.rpos], 0
     mov qword [rbx + PG.rlen], 0
     mov qword [rbx + PG.wlen], 0
@@ -381,31 +490,24 @@ FUNC pg_connect
     mov qword [rsp + CN.sasl], 0
     mov qword [rsp + CN.authed], 0
 
-    mov edi, AF_INET
-    mov esi, SOCK_STREAM | SOCK_CLOEXEC
-    xor edx, edx
-    SYSCALL SYS_socket
+    mov rdi, [r12 + DBCFG.host]
+    mov rsi, [r12 + DBCFG.host_len]
+    call dns_resolve
+    test rax, rax
+    js .no_connect
+    mov edi, eax
+    mov rsi, [r12 + DBCFG.port]
+    mov rdx, [r12 + DBCFG.timeout]
+    call tcp_connect                ; the timeout stays on the socket
     test rax, rax
     js .no_connect
     mov [rbx + PG.fd], rax
-    mov edi, SO_RCVTIMEO
-    call pg_set_timeout
-    mov edi, SO_SNDTIMEO            ; also bounds connect()
-    call pg_set_timeout
-
-    mov word [rsp + CN.in], AF_INET
-    mov rax, [r12 + DBCFG.port]
-    xchg al, ah
-    mov [rsp + CN.in + 2], ax
-    mov eax, [r12 + DBCFG.addr]
-    mov [rsp + CN.in + 4], eax
-    mov qword [rsp + CN.in + 8], 0
-    mov rdi, [rbx + PG.fd]
-    lea rsi, [rsp + CN.in]
-    mov edx, 16
-    SYSCALL SYS_connect
+    cmp qword [r12 + DBCFG.tls], 0
+    je .startup
+    call pg_start_tls
     test rax, rax
-    js .no_connect
+    jnz .out
+.startup:
 
     ; StartupMessage has no type byte
     mov rax, [r12 + DBCFG.user_len]

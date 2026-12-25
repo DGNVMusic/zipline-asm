@@ -244,9 +244,9 @@ class Startup(unittest.TestCase):
 
     def test_bad_settings(self):
         for env, message in (
-            ({"DATABASE_URL": "postgresql://u:hunter2@db.internal/d"}, "DNS is not supported yet"),
+            ({"DATABASE_URL": "postgresql://u:hunter2@[::1]/d"}, "host name or an IPv4 address"),
             ({"DATABASE_URL": "pglite:///tmp/x"}, "DATABASE_URL must look like"),
-            ({"DATABASE_URL": "postgres://u:p@127.0.0.1/d?sslmode=require"}, "TLS"),
+            ({"DATABASE_URL": "postgres://u:hunter2@127.0.0.1/d?sslcert=/c.pem"}, "client certificates"),
             ({"DATABASE_USERNAME": "zipline"}, "or all of DATABASE_USERNAME"),
         ):
             text = start_and_fail(env)
@@ -276,6 +276,107 @@ class Startup(unittest.TestCase):
         finally:
             text = server.stop()
         self.assertIn("healthcheck query failed", text)
+
+
+class Encrypted(unittest.TestCase):
+    """The same server with ssl switched on. The certificate names localhost
+    only, so that 127.0.0.1 is the wrong host for it."""
+
+    @classmethod
+    def setUpClass(cls):
+        script = """
+            set -e
+            cd "$PGDATA"
+            openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \\
+                -keyout ca.key -out ca.crt -subj "/CN=Test Root" \\
+                -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign"
+            openssl req -newkey rsa:2048 -nodes -keyout server.key -out server.csr -subj "/CN=localhost"
+            printf 'subjectAltName=DNS:localhost\\nextendedKeyUsage=serverAuth\\n' > ext
+            openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial \\
+                -days 2 -extfile ext -out server.crt
+            chown postgres server.key server.crt
+            chmod 600 server.key
+        """
+        docker("exec", Postgres.name, "sh", "-c", script)
+        cls.ca = os.path.join(SCRATCH.name, "pg-ca.crt")
+        docker("cp", f"{Postgres.name}:/var/lib/postgresql/data/ca.crt", cls.ca)
+        cls.plain_url = Postgres.url("zipline")
+        status, cls.refusal = tool(cls.plain_url + "?sslmode=require", ("SELECT 1",))
+        assert status == 1, cls.refusal
+        Postgres.psql("zipline", "ALTER SYSTEM SET ssl = on")
+        Postgres.psql("zipline", "SELECT pg_reload_conf()")
+        time.sleep(0.5)
+
+    @classmethod
+    def tearDownClass(cls):
+        Postgres.psql("zipline", "ALTER SYSTEM SET ssl = off")
+        Postgres.psql("zipline", "SELECT pg_reload_conf()")
+
+    def url(self, query, host="localhost", database="zipline"):
+        return Postgres.url(database).replace("@127.0.0.1:", f"@{host}:") + "?" + query
+
+    ENCRYPTED = "SELECT ssl, version FROM pg_stat_ssl WHERE pid = pg_backend_pid()"
+
+    def encrypted(self, url, version="TLSv1.3"):
+        status, out = tool(url, (self.ENCRYPTED,))
+        self.assertEqual(status, 0, out)
+        self.assertIn("t", out.split())
+        self.assertIn(version, out)
+
+    def refused(self, url, reason):
+        status, out = tool(url, ("SELECT 1",))
+        self.assertEqual(status, 1, out)
+        self.assertIn(reason, out)
+
+    def test_a_server_without_tls_is_not_used_in_the_clear(self):
+        self.assertIn("does not accept TLS", self.refusal)
+
+    def test_verification(self):
+        root = f"sslrootcert={self.ca}"
+        self.encrypted(self.url(f"sslmode=verify-full&{root}"))
+        self.encrypted(self.url(f"sslmode=require&{root}"))
+        self.encrypted(self.url("sslmode=no-verify", "127.0.0.1"))
+        self.encrypted(self.url("uselibpqcompat=true&sslmode=require", "127.0.0.1"))
+        self.encrypted(self.url(f"uselibpqcompat=true&sslmode=verify-ca&{root}", "127.0.0.1"))
+        for mode in ("require", "prefer", "verify-full"):
+            self.refused(self.url(f"sslmode={mode}"), "not signed by a trusted authority")
+            self.refused(self.url(f"sslmode={mode}&{root}", "127.0.0.1"), "does not match the host name")
+        self.refused(self.url("sslrootcert=/nonexistent"), "sslrootcert file could not be loaded")
+
+    def test_plain_connections_still_work(self):
+        status, out = tool(self.url("sslmode=disable"), (self.ENCRYPTED,))
+        self.assertEqual(status, 0, out)
+        self.assertIn("f", out.split())
+
+    def test_large_values_cross_many_records(self):
+        url = self.url(f"sslrootcert={self.ca}")
+        value = "0123456789" * 30000
+        status, out = tool(url, ("SELECT length($1::text), md5($1::text)", value),
+                           ("SELECT repeat('z', 100000)",),
+                           ("SELECT n FROM generate_series(1, 5000) n",))
+        self.assertEqual(status, 0, out[:500])
+        self.assertIn(hashlib.md5(value.encode()).hexdigest(), out)
+        self.assertIn("z" * 100000, out)
+        self.assertIn("5000", out)
+
+    def test_the_server_runs_over_tls(self):
+        database = Postgres.new_database()
+        variables = {"DATABASE_USERNAME": "zipline", "DATABASE_PASSWORD": PASSWORD,
+                     "DATABASE_HOST": "localhost", "DATABASE_PORT": str(Postgres.port),
+                     "DATABASE_NAME": database, "PGSSLMODE": "require", "NODE_EXTRA_CA_CERTS": self.ca}
+        server = Server(variables)
+        passing = (200, {"pass": True})
+        try:
+            server.wait_ready()
+            self.assertEqual(server.healthcheck(), passing)
+            clear = Postgres.psql("zipline", "SELECT count(*) FROM pg_stat_ssl JOIN pg_stat_activity "
+                                  f"USING (pid) WHERE datname = '{database}' AND NOT ssl")
+            self.assertEqual(clear, "0")
+            Postgres.psql("zipline", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                                     f"WHERE datname = '{database}'")
+            self.assertEqual(server.healthcheck(), passing)
+        finally:
+            server.stop()
 
 
 class Authentication(unittest.TestCase):

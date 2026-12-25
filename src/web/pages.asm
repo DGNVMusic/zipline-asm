@@ -25,6 +25,8 @@ extern api_files_bulk_patch, api_files_bulk_delete, api_recent, api_stats
 extern api_urls_list, api_urls_create, api_url_get, api_url_patch, api_url_delete
 extern api_upload, upload_form, files_for_page, set_domain, put_domain
 extern st_user_registration
+extern st_mfa_totp_enabled, passkeys_on, totp_state, totp_qr, totp_enrolment
+extern api_totp_post, api_totp_delete, api_passkeys_get, api_passkey_delete
 extern st_website_title, st_files_route, st_urls_route, st_pwa_enabled
 extern st_features_metrics_enabled, st_features_metrics_admin_only, st_invites_enabled
 extern st_return_https, st_max_file_size, st_features_file_requests, st_file_requests_route
@@ -75,6 +77,12 @@ LSTR a_files_slash, "/dashboard/files/"
 LSTR a_urls, "/dashboard/urls"
 LSTR a_urls_ok, "/dashboard/urls?ok=1"
 LSTR a_settings_ok, "/dashboard/settings?ok=1"
+LSTR a_mfa_ok, "/dashboard/settings/mfa?ok=1"
+LSTR a_mfa, "/dashboard/settings/mfa"
+LSTR f_secret, "secret"
+LSTR v_enable, "enable"
+LSTR v_disable, "disable"
+LSTR v_remove, "remove"
 LSTR a_upload_file, "/dashboard/upload/file"
 LSTR a_upload_text, "/dashboard/upload/text"
 LSTR q_ok, "ok=1"
@@ -165,6 +173,7 @@ TPL uploaded
 TPL urls
 TPL url
 TPL settings
+TPL mfa
 TPL message
 TPL request
 
@@ -1258,6 +1267,11 @@ login_page:
 .local:
     TRUE "local"
 .remote:
+    call passkeys_on
+    test eax, eax
+    jz .factor
+    TRUE "passkeys"
+.factor:
     test rbx, rbx
     jz .send
     TRUE "totp"
@@ -2565,6 +2579,11 @@ settings_page:
     je .no_oauth
     JSONV "oauth", [panel], [panel + 8]
 .no_oauth:
+    call passkeys_on
+    or rax, [st_mfa_totp_enabled]
+    jz .no_mfa
+    TRUE "mfa"
+.no_mfa:
     TRUE "nav_settings"
     TEXT "token", r12, r13
     JSONV "sessions", r14, r15
@@ -2729,6 +2748,148 @@ FUNC page_settings_sessions
     CALL_API api_sessions_delete
     mov rdi, rax
     call answered
+    SETTINGS_END
+
+; mfa_page(status): TOTP and passkeys. A secret the form just sent back is
+; shown again, so a mistyped code does not mean scanning anew.
+mfa_page:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 40                     ; a new secret
+    mov rbp, rdi
+    xor r14d, r14d                  ; the passkeys
+    xor r15d, r15d
+    call passkeys_on
+    test eax, eax
+    jz .data
+    mov rbx, [message]
+    mov r12, [message + 8]
+    CALL_API api_passkeys_get
+    cmp rax, 400
+    jae .failed
+    mov [message], rbx
+    mov [message + 8], r12
+    mov r14, [api_body]
+    mov r15, [api_body + 8]
+.data:
+    lea rdi, [r15 + 8192]
+    call data_begin
+    TRUE "nav_settings"
+    call passkeys_on
+    test eax, eax
+    jz .totp
+    TRUE "passkeys"
+    JSONV "keys", r14, r15
+.totp:
+    cmp qword [st_mfa_totp_enabled], 0
+    je .send
+    call totp_state
+    cmp rax, -1
+    je .failed
+    test rax, rax
+    jz .enrol
+    TRUE "totp_on"
+    jmp .send
+.enrol:
+    FIELD f_secret
+    test rax, rax
+    jz .fresh
+    cmp rdx, 26
+    jne .fresh
+    xor ecx, ecx
+.check:
+    movzx r8d, byte [rax + rcx]
+    lea r9d, [r8 - 'A']
+    cmp r9d, 25
+    jbe .fine
+    sub r8d, '2'
+    cmp r8d, 5
+    ja .fresh
+.fine:
+    inc ecx
+    cmp ecx, 26
+    jb .check
+    mov r12, rax
+    mov rdi, rax
+    call totp_qr
+    jmp .shown
+.fresh:
+    mov r12, rsp
+    mov rdi, rsp
+    call totp_enrolment
+.shown:
+    test rax, rax
+    jz .failed
+    mov rbx, rax
+    mov r13, rdx
+    TRUE "totp_off"
+    TEXT "secret", r12, 26
+    TEXT "qr", rbx, r13
+.send:
+    mov rdx, rbp
+    lea rdi, [n_mfa]
+    mov esi, n_mfa_len
+    call page_send
+    jmp .out
+.failed:
+    ERROR_PAGE 500, a_dashboard
+.out:
+    add rsp, 40
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; GET|POST /dashboard/settings/mfa
+FUNC page_settings_mfa
+    SETTINGS_START
+    cmp qword [req_method_post], 0
+    jne .post
+    mov edi, 200
+    call mfa_page
+    jmp .out
+.post:
+    call form_post
+    test eax, eax
+    jz .out
+    call body_begin
+    FIELD f_action
+    mov r12, rax
+    mov r13, rdx
+    IS v_enable
+    test eax, eax
+    jnz .enable
+    mov rax, r12
+    mov rdx, r13
+    IS v_disable
+    test eax, eax
+    jnz .disable
+    SEND f_id
+    CALL_API api_passkey_delete
+    jmp .answer
+.enable:
+    SEND f_code
+    SEND f_secret
+    CALL_API api_totp_post
+    jmp .answer
+.disable:
+    SEND f_code
+    CALL_API api_totp_delete
+.answer:
+    cmp rax, 400
+    jae .refused
+    REDIRECT a_mfa_ok
+    jmp .out
+.refused:
+    mov edi, 400
+    call mfa_page
     SETTINGS_END
 
 ; POST /dashboard/settings/oauth: unlink a provider

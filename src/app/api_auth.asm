@@ -262,7 +262,7 @@ FUNC api_setup_post
     ret
 
 ; totp_value(key, key_len, counter) -> 0 .. 999999   (RFC 4226, SHA-1)
-totp_value:
+FUNC totp_value
     push rbx
     push r12
     sub rsp, 40                     ; [0] counter, [8] mac

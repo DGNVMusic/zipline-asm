@@ -17,11 +17,11 @@ assembly. No libc, no libraries, only raw Linux system calls. It is a proof of c
 
 ## Status
 
-Phases 0 to 8 of [PLAN.md](PLAN.md) are done: **ShareX and curl can upload and download, and there is a
+Phases 0 to 9 of [PLAN.md](PLAN.md) are done: **ShareX and curl can upload and download, and there is a
 dashboard** for files, folders, tags, short URLs, file requests, statistics, users, invites and the
 server's settings. It is rendered on the server and most of it works without JavaScript; a small script
-adds drag and drop, copy buttons, delete confirmations, uploads in chunks, choosing an avatar and
-importing an export. It has upstream's 13 languages, its built-in themes (plus `./themes/*.theme.json`)
+adds drag and drop, copy buttons, delete confirmations, uploads in chunks, choosing an avatar,
+importing an export and passkeys. It has upstream's 13 languages, its built-in themes (plus `./themes/*.theme.json`)
 and the PWA manifest. Some labels on the newer pages are in English only.
 
 | Works | Routes |
@@ -29,7 +29,9 @@ and the PWA manifest. Some labels on the newer pages are in English only.
 | Dashboard: home with statistics, files, uploads, URLs, settings, ShareX configs | `/dashboard`, `/auth/login`, `/auth/register`, `/auth/setup`, `/folder/:id` |
 | Your files: list, search, sort, edit, rename, favourite, delete, in bulk | `/api/user/files`, `/api/user/recent`, `/api/user/stats` |
 | Changing your username and password | `PATCH /api/user` |
-| First setup, login with password (and TOTP for accounts that already have it), logout | `/api/setup`, `/api/auth/login`, `/api/auth/logout` |
+| First setup, login with password and two-factor code, logout | `/api/setup`, `/api/auth/login`, `/api/auth/logout` |
+| Two-factor codes (TOTP), set up by scanning a QR code | `/api/user/mfa/totp`, `/dashboard/settings/mfa` |
+| Passkeys (WebAuthn): registering them and signing in with one | `/api/user/mfa/passkey`, `/api/auth/webauthn` |
 | Current user, API token, sessions | `/api/user`, `/api/user/token`, `/api/user/sessions` |
 | Uploads with upstream's `x-zipline-*` headers and quotas | `POST /api/upload` |
 | Chunked uploads, and the records they leave | `POST /api/upload/partial`, `/api/user/files/incomplete` |
@@ -71,9 +73,8 @@ It has had no security review. Keys and passwords are not wiped from memory afte
 
 Not built yet:
 
-- Turning two-factor codes on or off.
-- Thumbnails, image compression, GPS removal (uploads keep their metadata), passkeys, Discord
-  component layouts.
+- Thumbnails, image compression, GPS removal (uploads keep their metadata), Discord component
+  layouts.
 - File pages: `/view` only asks for a password or links to the file. In the dashboard, only images,
   video and audio are previewed.
 
@@ -105,6 +106,20 @@ Different on purpose, or simpler:
   does; a locale or time zone named there is ignored. `::upper` and friends cover ASCII and Latin-1.
 - An unfinished OAuth sign-in is kept in a cookie of its own, as there is no session cookie before
   signing in. Profile pictures over 4 MB are not taken.
+
+Two-factor sign-in:
+
+- The QR code of a new TOTP secret is an SVG picture; upstream's is a PNG.
+- A code that is not digits, or a secret that upstream's library would not take (not base32, or not
+  16 to 64 bytes), is an invalid code (`E1045`). Upstream answers these with a 500.
+- ML-DSA-44 passkeys, which upstream offers, are neither offered nor accepted. ES256, ES384, Ed25519
+  and RSA of 2048 bits or more are.
+- A passkey registration's attestation may be none, packed or FIDO U2F. TPM, Android and Apple
+  attestations are refused; browsers do not send one unless asked, and none is asked for.
+- Registration options asked for again within three minutes keep their challenge but list the
+  passkeys as they are now.
+- Passkeys and TOTP are checked against upstream and Chromium's virtual authenticator, not against
+  real security keys or authenticator apps.
 
 S3:
 
@@ -268,11 +283,13 @@ variables override them.
 include/    system call numbers, macros, structs
 src/core/   strings, text, JSON, arena, time, logging, environment, settings
 src/db/     PostgreSQL protocol, SCRAM, migrations
-src/crypto/ hashes, HMAC, AES-GCM, ChaCha20-Poly1305, argon2id, X25519, ECDSA, RSA, X.509, SigV4
+src/crypto/ hashes, HMAC, AES-GCM, ChaCha20-Poly1305, argon2id, X25519, Ed25519, ECDSA, RSA,
+            X.509, SigV4, base32
 src/net/    listening socket, HTTP parser, multipart, responses, connection loop; DNS, TLS 1.3 and
             HTTP clients
-src/app/    routes, accounts, uploads, file serving, short URLs, master and worker processes
-src/web/    dashboard pages, HTML templates, translations, themes, stylesheet and script
+src/app/    routes, accounts, TOTP and WebAuthn, uploads, file serving, short URLs, master and
+            worker processes
+src/web/    dashboard pages, HTML templates, translations, themes, stylesheet and script, QR codes
 assets/     upstream's migrations, type and word lists, translations, themes and icons, embedded
 tests/      assembly unit tests, end-to-end, differential, database and browser tests, purity check
 ```

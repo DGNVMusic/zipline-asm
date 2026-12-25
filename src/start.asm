@@ -6,7 +6,7 @@ extern partial_init, ctl_main, mem_eq, write_all
 extern env_init, env_setting, log_init, config_load, server_run
 extern db_settings, db_migrate, cfg_db, runtime_load, naming_init, files_init
 extern shared_init, on_reload
-extern st_assume_mimetypes, st_datasource_dir, st_temp_dir, i18n_init, theme_init, tasks_register, ratelimit_init
+extern st_assume_mimetypes, st_datasource_dir, st_temp_dir, i18n_init, theme_init, tasks_register, ratelimit_init, mfa_init
 extern ds_s3, ds_check
 extern log_begin, log_msg, log_kv, log_end
 
@@ -270,6 +270,9 @@ _start:
     test rax, rax
     js .no_memory
     call ratelimit_init
+    test rax, rax
+    js .no_memory
+    call mfa_init
     test rax, rax
     js .no_memory
     call partial_init

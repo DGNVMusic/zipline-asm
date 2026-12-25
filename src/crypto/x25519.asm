@@ -10,8 +10,8 @@ basepoint: dq 9, 0, 0, 0
 
 section .text
 
-; fe_mul(rdi = r, rsi = a, rdx = b); r may be a or b
-fe_mul:
+; fe_mul(rdi = r, rsi = a, rdx = b); r may be a or b. Also used by Ed25519.
+FUNC fe_mul
     push rbx
     push r12
     sub rsp, 64                     ; the 512-bit product
@@ -78,7 +78,7 @@ fe_mul:
 
 ; fe_add/fe_sub(rdi = r, rsi = a, rdx = b)
 %macro FE_ADDSUB 3                  ; name, op, op with carry
-%1:
+FUNC %1
     mov r8, [rsi]
     mov r9, [rsi + 8]
     mov r10, [rsi + 16]
@@ -122,6 +122,41 @@ fe_cswap:
     mov [rsi + 8 * i], rcx
 %assign i i + 1
 %endrep
+    ret
+
+; fe_reduce(rdi = r, rsi = a): the one representative below p
+FUNC fe_reduce
+    ; fold bit 255, then subtract p if still not below it
+    mov r8, [rsi]
+    mov r9, [rsi + 8]
+    mov r10, [rsi + 16]
+    mov r11, [rsi + 24]
+    mov rax, r11
+    shr rax, 63
+    imul rax, rax, 19
+    btr r11, 63
+    add r8, rax
+    adc r9, 0
+    adc r10, 0
+    adc r11, 0
+    ; x >= p exactly when x + 19 reaches 2^255
+    mov rax, r8
+    mov rcx, r9
+    mov rdx, r10
+    mov rsi, r11
+    add rax, 19
+    adc rcx, 0
+    adc rdx, 0
+    adc rsi, 0
+    btr rsi, 63                     ; CF = that bit
+    cmovc r8, rax
+    cmovc r9, rcx
+    cmovc r10, rdx
+    cmovc r11, rsi
+    mov [rdi], r8
+    mov [rdi + 8], r9
+    mov [rdi + 16], r10
+    mov [rdi + 24], r11
     ret
 
 struc LD
@@ -270,34 +305,14 @@ FUNC x25519
     jns .invert
     MUL3(x2, x2, a)
 
-    ; reduce fully: fold bit 255, then subtract p if still not below it
+    lea rdi, [rsp + LD.x2]
+    mov rsi, rdi
+    call fe_reduce
+
     mov r8, [rsp + LD.x2]
     mov r9, [rsp + LD.x2 + 8]
     mov r10, [rsp + LD.x2 + 16]
     mov r11, [rsp + LD.x2 + 24]
-    mov rax, r11
-    shr rax, 63
-    imul rax, rax, 19
-    btr r11, 63
-    add r8, rax
-    adc r9, 0
-    adc r10, 0
-    adc r11, 0
-    ; x >= p exactly when x + 19 reaches 2^255
-    mov rax, r8
-    mov rcx, r9
-    mov rdx, r10
-    mov rsi, r11
-    add rax, 19
-    adc rcx, 0
-    adc rdx, 0
-    adc rsi, 0
-    btr rsi, 63                     ; CF = that bit
-    cmovc r8, rax
-    cmovc r9, rcx
-    cmovc r10, rdx
-    cmovc r11, rsi
-
     mov rdi, [rsp + LD.out]
     mov [rdi], r8
     mov [rdi + 8], r9

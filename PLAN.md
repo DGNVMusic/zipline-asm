@@ -134,6 +134,15 @@ a mock OpenID Connect provider, and S3 with both servers on one bucket. MinIO's 
 pulled, so the S3 server in the tests is versitygw; the request signatures are also checked against
 AWS's published examples in the unit tests. The known differences are listed in the README.
 
+### Phase 9 status (2026-12-25)
+
+Done, apart from one half of "Done when": a browser's virtual authenticator registers and signs in,
+and the QR code is read by a barcode library and its codes accepted, but no real authenticator app
+or security key has been tried. The QR modules match upstream's `qrcode` library, the WebAuthn checks
+give `@simplewebauthn/server`'s verdict on the specification's test vectors, on made-up ceremonies
+and on damaged copies of both, and the routes are compared with upstream on the same requests. The
+known differences are listed in the README.
+
 Notes on specific phases:
 
 - **JavaScript:** a few things cannot work without it in a browser (passkeys, chunked uploads,

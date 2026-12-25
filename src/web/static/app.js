@@ -163,3 +163,99 @@ if (uploading) {
     button.disabled = false;
   });
 }
+
+// Passkeys (WebAuthn). The server speaks base64url, the browser ArrayBuffers.
+const unbase64 = (text) =>
+  Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+const base64url = (buffer) =>
+  btoa(String.fromCharCode(...new Uint8Array(buffer)))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+
+const call = async (path, body) => {
+  const response = await fetch(path, body && {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const reply = await response.json();
+  if (!response.ok) throw new Error(reply.error || reply.message);
+  return reply;
+};
+
+// What the browser made, as the server reads it.
+const credentialJSON = (credential) => {
+  const { response } = credential;
+  const members = ['clientDataJSON', 'attestationObject', 'authenticatorData', 'signature', 'userHandle'];
+  return {
+    id: credential.id,
+    rawId: base64url(credential.rawId),
+    type: credential.type,
+    clientExtensionResults: credential.getClientExtensionResults(),
+    authenticatorAttachment: credential.authenticatorAttachment || undefined,
+    response: {
+      ...Object.fromEntries(
+        members.filter((name) => response[name]).map((name) => [name, base64url(response[name])]),
+      ),
+      ...(response.getTransports && { transports: response.getTransports() }),
+    },
+  };
+};
+
+const createPasskey = async (options) =>
+  credentialJSON(
+    await navigator.credentials.create({
+      publicKey: {
+        ...options,
+        challenge: unbase64(options.challenge),
+        user: { ...options.user, id: unbase64(options.user.id) },
+        excludeCredentials: options.excludeCredentials.map((c) => ({ ...c, id: unbase64(c.id) })),
+      },
+    }),
+  );
+
+const getPasskey = async (options) =>
+  credentialJSON(
+    await navigator.credentials.get({
+      publicKey: { ...options, challenge: unbase64(options.challenge) },
+    }),
+  );
+
+const passkeyError = document.querySelector('[data-passkey-error]');
+const failed = (error) => {
+  if (error.message) passkeyError.textContent = error.message;
+  passkeyError.hidden = false;
+};
+
+const signIn = document.querySelector('[data-passkey-login]');
+if (signIn && window.PublicKeyCredential) {
+  signIn.hidden = false;
+  signIn.addEventListener('click', async () => {
+    passkeyError.hidden = true;
+    try {
+      const { options } = await call('/api/auth/webauthn/options');
+      await call('/api/auth/webauthn', { response: await getPasskey(options) });
+      location.assign('/dashboard');
+    } catch (error) {
+      failed(error);
+    }
+  });
+}
+
+const adding = document.querySelector('form[data-passkey-add]');
+if (adding && window.PublicKeyCredential) {
+  adding.hidden = false;
+  adding.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    passkeyError.hidden = true;
+    try {
+      const options = await call('/api/user/mfa/passkey/options');
+      const response = await createPasskey(options);
+      await call('/api/user/mfa/passkey', { response, name: adding.elements.name.value });
+      location.assign('/dashboard/settings/mfa?ok=1');
+    } catch (error) {
+      failed(error);
+    }
+  });
+}

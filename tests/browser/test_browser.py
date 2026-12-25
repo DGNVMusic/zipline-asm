@@ -10,10 +10,16 @@ Set ZIPLINE_SCREENSHOTS to a directory to keep a picture of each page.
 """
 
 import base64
+import hashlib
+import hmac
+import io
 import os
 import re
+import struct
 import sys
+import time
 import unittest
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "database"))
@@ -25,6 +31,13 @@ except ImportError:
     sys.exit(0)
 
 from test_app import App, IMAGE, PASSWORD, USERNAME, Postgres  # noqa: E402
+from harness import free_port  # noqa: E402
+
+try:
+    import zxingcpp  # reads the QR code as an authenticator app would
+    from PIL import Image
+except ImportError:
+    zxingcpp = None
 
 PIXEL = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
@@ -36,12 +49,18 @@ def upload(name, data, kind="text/plain"):
     return {"name": name, "mimeType": kind, "buffer": data}
 
 
-class Dashboard(unittest.TestCase):
+class Pages(unittest.TestCase):
+    """A server, a browser signed in to it, and no errors in its console."""
+
+    @classmethod
+    def start(cls):
+        cls.app = App(workers=2, PWA_ENABLED="true")
+        cls.url = f"http://127.0.0.1:{cls.app.port}"
+
     @classmethod
     def setUpClass(cls):
         Postgres.start()
-        cls.app = App(workers=2, PWA_ENABLED="true")
-        cls.url = f"http://127.0.0.1:{cls.app.port}"
+        cls.start()
         cls.playwright = sync_playwright().start()
         cls.browser = cls.playwright.chromium.launch()
 
@@ -101,6 +120,8 @@ class Dashboard(unittest.TestCase):
         width = self.page.locator(selector).first.evaluate("img => img.decode().then(() => img.naturalWidth)")
         self.assertGreater(width, 0)
 
+
+class Dashboard(Pages):
     def upload(self, *files, **options):
         page = self.page
         page.goto("/dashboard/upload/file")
@@ -276,6 +297,100 @@ class Dashboard(unittest.TestCase):
             width = page.evaluate("document.documentElement.scrollWidth")
             self.assertLessEqual(width, 360, path + " scrolls sideways")
         self.shot("narrow")
+
+
+def totp(secret, offset=0):
+    key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+    mac = hmac.new(key, struct.pack(">Q", int(time.time()) // 30 + offset), hashlib.sha1).digest()
+    at = mac[-1] & 15
+    return f"{(struct.unpack('>I', mac[at:at + 4])[0] & 0x7fffffff) % 1000000:06d}"
+
+
+class TwoFactor(Pages):
+    """TOTP and passkeys, the latter with Chromium's virtual authenticator."""
+
+    @classmethod
+    def start(cls):
+        # a passkey belongs to a host name, so the address has to be known first
+        port = free_port()
+        cls.url = f"http://localhost:{port}"
+        cls.app = App(workers=2, CORE_PORT=str(port), MFA_TOTP_ENABLED="true", MFA_PASSKEYS_ENABLED="true",
+                      MFA_PASSKEYS_RP_ID="localhost", MFA_PASSKEYS_ORIGIN=cls.url)
+
+    def authenticator(self):
+        client = self.context.new_cdp_session(self.page)
+        client.send("WebAuthn.enable")
+        added = client.send("WebAuthn.addVirtualAuthenticator", {"options": {
+            "protocol": "ctap2", "transport": "internal", "hasResidentKey": True, "hasUserVerification": True,
+            "isUserVerified": True, "automaticPresenceSimulation": True}})
+        return client, added["authenticatorId"]
+
+    def test_passkey(self):
+        page = self.page
+        client, authenticator = self.authenticator()
+        page.goto("/dashboard/settings")
+        page.click("text=Multi-Factor Authentication")
+        page.fill("form[data-passkey-add] [name=name]", "this laptop")
+        page.click("form[data-passkey-add] button")
+        expect(page).to_have_url(re.compile(r"/dashboard/settings/mfa\?ok=1$"))
+        expect(page.locator("main")).to_contain_text("this laptop")
+        self.shot("passkey")
+        stored = client.send("WebAuthn.getCredentials", {"authenticatorId": authenticator})["credentials"]
+        self.assertEqual(len(stored), 1)
+
+        # the browser asks the authenticator, and no password is typed
+        for _ in range(2):  # twice: the signature counter has to move on
+            self.context.clear_cookies()
+            page.goto("/auth/login")
+            page.click("[data-passkey-login]")
+            expect(page).to_have_url(re.compile("/dashboard$"))
+            expect(page.locator("h1")).to_contain_text(USERNAME)
+
+        page.goto("/dashboard/settings/mfa")
+        page.click("form:has-text('this laptop') button")
+        expect(page.locator("main")).not_to_contain_text("this laptop")
+        self.assertTrue(self.questions)
+        self.context.clear_cookies()
+        page.goto("/auth/login")
+        page.click("[data-passkey-login]")
+        expect(page.locator("[data-passkey-error]")).to_contain_text("1052")
+        expect(page).to_have_url(re.compile("/auth/login$"))
+
+    @unittest.skipUnless(zxingcpp, "need zxing-cpp and Pillow to read the QR code")
+    def test_totp(self):
+        page = self.page
+        page.goto("/dashboard/settings/mfa")
+        picture = Image.open(io.BytesIO(page.locator("img.qr").screenshot()))
+        address = urllib.parse.urlsplit(zxingcpp.read_barcodes(picture)[0].text)
+        query = dict(urllib.parse.parse_qsl(address.query))
+        self.assertEqual((address.scheme, address.netloc, address.path), ("otpauth", "totp", f"/Zipline:{USERNAME}"))
+        self.assertEqual(query["issuer"], "Zipline")
+        secret = query["secret"]
+        expect(page.locator("[data-totp-secret]")).to_have_text(secret)
+        self.shot("totp")
+
+        page.fill("[name=code]", "000000" if totp(secret) != "000000" else "000001")
+        page.click("text=Enable 2FA")
+        expect(page.locator("[role=alert]").first).to_contain_text("1045")
+        expect(page.locator("[data-totp-secret]")).to_have_text(secret)  # not a new one
+        page.fill("[name=code]", totp(secret))
+        page.click("text=Enable 2FA")
+        expect(page.locator("text=Disable 2FA")).to_be_visible()
+
+        self.context.clear_cookies()
+        page.goto("/auth/login")
+        page.fill("[name=username]", USERNAME)
+        page.fill("[name=password]", PASSWORD)
+        page.click("main button.primary")
+        page.fill("[name=password]", PASSWORD)
+        page.fill("[name=code]", totp(secret))
+        page.click("main button.primary")
+        expect(page).to_have_url(re.compile("/dashboard$"))
+
+        page.goto("/dashboard/settings/mfa")
+        page.fill("[name=code]", totp(secret))
+        page.click("text=Disable 2FA")
+        expect(page.locator("[data-totp-secret]")).to_be_visible()
 
 
 if __name__ == "__main__":

@@ -9,7 +9,9 @@
 <input name="code" inputmode="numeric" autocomplete="one-time-code" required autofocus></label>
 {{/totp}}<button class="primary">{{%auth:login.submit}}</button>
 </form>
-{{/local}}{{#oauth}}<p class="row">{{#oauth_discord}}<a class="button" href="/api/auth/oauth/discord">Discord</a>{{/oauth_discord}}
+{{/local}}{{#passkeys}}<p><button type="button" data-passkey-login hidden>{{%auth:passkey.button}}</button></p>
+<p class="error" role="alert" data-passkey-error hidden>{{%auth:passkey.failed}}</p>
+{{/passkeys}}{{#oauth}}<p class="row">{{#oauth_discord}}<a class="button" href="/api/auth/oauth/discord">Discord</a>{{/oauth_discord}}
 {{#oauth_github}}<a class="button" href="/api/auth/oauth/github">GitHub</a>{{/oauth_github}}
 {{#oauth_google}}<a class="button" href="/api/auth/oauth/google">Google</a>{{/oauth_google}}
 {{#oauth_oidc}}<a class="button" href="/api/auth/oauth/oidc">OIDC</a>{{/oauth_oidc}}</p>

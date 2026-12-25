@@ -35,6 +35,7 @@ from ratelimit import ratelimits  # noqa: E402
 from webhooks import ENV as HOOKS, webhooks  # noqa: E402
 from oauth import Provider, env as oauth_env, oauth
 from s3 import env as s3_env, s3
+from mfa import ENV as MFA, mfa, mfa_off
 
 BINARY = os.path.abspath(sys.argv[1])
 UPSTREAM = os.path.abspath(sys.argv[2])
@@ -552,6 +553,17 @@ def main():
                 print("\n\n".join(d.failures))
                 raise
 
+            # two-factor sign-in, on new databases
+            for side in sides:
+                side.close()
+            factors = os.path.join(directory, "mfa")
+            os.mkdir(factors)
+            sides = [Side("rewrite", factors, [BINARY], factors, {"ZIPLINE_WORKERS": "2", **MFA})]
+            sides.append(Side("upstream", factors, ["node", "--import", "tsx", "./src/server"], copy,
+                              {"NODE_ENV": "development", **MFA}))
+            d.sides = tuple(sides)
+            mfa(d)
+
             # again, on new databases, with the limits switched on
             for side in sides:
                 side.close()
@@ -589,6 +601,7 @@ def main():
                               {"NODE_ENV": "development", **oauth_env(mocks[1])}))
             d.sides = tuple(sides)
             oauth(d, mocks, providers)
+            mfa_off(d)
 
             # and with the files in a bucket
             for side in sides:

@@ -16,7 +16,7 @@ extern page_login, page_setup, page_logout, page_home, page_files, page_files_bu
 extern page_file, page_file_delete, page_file_favorite, page_upload_file
 extern page_upload_text, page_urls, page_url, page_url_delete, page_settings
 extern page_settings_profile, page_settings_token, page_settings_sessions, page_settings_oauth
-extern page_settings_appearance, page_uploader
+extern page_settings_appearance, page_uploader, page_settings_mfa
 extern st_css, st_js, st_theme_css, st_manifest, st_icon
 extern db_ping, db_arena_ready, db_exec, db_q, db_params, cfg_db_enabled
 extern st_healthcheck, st_robots, st_files_route, st_urls_route
@@ -48,6 +48,8 @@ extern page_public_folder, page_register, page_view_settings, page_exports, page
 extern api_server_export, api_server_import3, api_server_import4
 extern api_folder_export, api_export_list, api_export_create, api_export_delete
 extern api_incomplete_list, api_incomplete_delete
+extern api_totp_get, api_totp_post, api_totp_delete, api_passkeys_get, api_passkey_options
+extern api_passkey_post, api_passkey_delete, api_webauthn_options, api_webauthn_post
 extern api_files_list, api_recent, api_stats, api_file_get, api_file_patch
 extern api_file_raw, api_file_delete, api_files_bulk_patch, api_files_bulk_delete, api_user_patch
 
@@ -91,6 +93,15 @@ table:
     ROUTE M_POST,   "/api/setup",                  api_setup_post
     ROUTE M_POST,   "/api/auth/login",             api_login
     ROUTE M_GET,    "/api/auth/logout",            api_logout
+    ROUTE M_GET,    "/api/auth/webauthn/options",  api_webauthn_options
+    ROUTE M_POST,   "/api/auth/webauthn",          api_webauthn_post
+    ROUTE M_GET,    "/api/user/mfa/totp",          api_totp_get
+    ROUTE M_POST,   "/api/user/mfa/totp",          api_totp_post
+    ROUTE M_DELETE, "/api/user/mfa/totp",          api_totp_delete
+    ROUTE M_GET,    "/api/user/mfa/passkey/options", api_passkey_options
+    ROUTE M_GET,    "/api/user/mfa/passkey",       api_passkeys_get
+    ROUTE M_POST,   "/api/user/mfa/passkey",       api_passkey_post
+    ROUTE M_DELETE, "/api/user/mfa/passkey",       api_passkey_delete
     ROUTE M_GET,    "/api/auth/oauth",             api_oauth_list
     ROUTE M_DELETE, "/api/auth/oauth",             api_oauth_unlink
     ROUTE M_GET,    "/api/auth/oauth/discord",     api_oauth_discord
@@ -198,6 +209,7 @@ table:
     ROUTE M_POST,   "/dashboard/settings/oauth",  page_settings_oauth
     ROUTE M_POST,   "/dashboard/settings/appearance", page_settings_appearance
     ROUTE M_GET,    "/dashboard/settings/uploader", page_uploader
+    ROUTE M_GET | M_POST, "/dashboard/settings/mfa", page_settings_mfa
     ROUTE M_GET | M_POST, "/dashboard/folders",    page_folders
     ROUTE M_GET | M_POST, "/dashboard/folders/:",  page_folder
     ROUTE M_GET | M_POST, "/dashboard/tags",       page_tags

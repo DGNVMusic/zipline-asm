@@ -9,7 +9,8 @@
 </div>
 <button class="primary">{{%common:actions.save}}</button>
 </form>
-<p class="row"><a class="button" href="/dashboard/settings/view">{{%settings:tabs.fileView}} · {{%settings:avatar.title}}</a>
+<p class="row">{{#mfa}}<a class="button" href="/dashboard/settings/mfa">{{%settings:mfa.title}}</a>
+{{/mfa}}<a class="button" href="/dashboard/settings/view">{{%settings:tabs.fileView}} · {{%settings:avatar.title}}</a>
 <a class="button" href="/dashboard/settings/exports">{{%settings:exports.title}}</a></p>
 <section class="card">
 <h2>{{%settings:user.tokenLabel}}</h2>

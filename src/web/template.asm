@@ -67,6 +67,7 @@ templates:
     TEMPLATE "view_settings"
     TEMPLATE "exports"
     TEMPLATE "organise"
+    TEMPLATE "mfa"
 templates_end:
 
 section .rodata

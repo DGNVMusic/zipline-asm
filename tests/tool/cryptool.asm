@@ -3,7 +3,10 @@
 ; stdout: the raw result. Exit status 1 if the operation reported an error.
 
 %include "macros.inc"
+%include "structs.inc"
 %include "crypto.inc"
+%include "cbor.inc"
+%include "webauthn.inc"
 
 extern write_all
 extern sha1_desc, sha256_desc, sha384_desc, sha512_desc, hash_oneshot, hmac, pbkdf2
@@ -12,6 +15,10 @@ extern password_hash, password_verify, argon2id, b64_encode, b64_decode, fmt_u64
 extern x25519, chacha_seal, chacha_open
 extern p256_public, p256_ecdh
 extern ecdsa_p256_verify, ecdsa_p384_verify, rsa_pkcs1_verify, rsa_pss_verify
+extern totp_uri
+extern qr_encode, qr_svg, qr_modules, qr_mask, b32_encode, b32_decode, ed25519_verify
+extern cbor_decode, wa_register, wa_authenticate, arena_init, json_parse, parse_u64
+extern sb_init, sb_put, sb_putc, sb_put_u64
 
 %define IN_MAX  (1 << 20)
 %define OUT_MAX (1 << 21)
@@ -24,6 +31,10 @@ fptr:   resq FIELDS
 flen:   resq FIELDS
 params: resb ARGON2_size
 sigcheck: resb SIGCHECK_size
+arena:    resb ARENA_size
+sb:       resb SB_size
+request:  resb WA_size
+items:    resb 512 * CB_size
 
 section .text
 
@@ -111,6 +122,14 @@ _start:
     OP 'R', .rsa
     OP 'K', .p256_public
     OP 'k', .p256_ecdh
+    OP 'q', .qr
+    OP 'Q', .qr_svg
+    OP 'G', .b32_encode
+    OP 'g', .b32_decode
+    OP 'c', .cbor
+    OP 'Z', .ed25519
+    OP 'W', .webauthn
+    OP 'U', .totp_uri
     jmp .fail
 
 .hash:
@@ -375,6 +394,176 @@ _start:
     lea rax, [output]
     mov [sigcheck + SIGCHECK.hash], rax
     jmp hash_oneshot
+.qr:                                ; text -> side, mask, one byte a module
+    mov rdi, [fptr]
+    mov rsi, [flen]
+    call qr_encode
+    test rax, rax
+    jz .fail
+    mov [output], al
+    mov r15, rax
+    imul r15, rax
+    mov rax, [qr_mask]
+    mov [output + 1], al
+    lea rsi, [qr_modules]
+    lea rdi, [output + 2]
+    mov rcx, r15
+    rep movsb
+    add r15, 2
+    jmp .emit_r15
+.qr_svg:
+    mov rdi, [fptr]
+    mov rsi, [flen]
+    call qr_encode
+    test rax, rax
+    jz .fail
+    lea rdi, [sb]
+    lea rsi, [output]
+    mov edx, OUT_MAX
+    call sb_init
+    lea rdi, [sb]
+    call qr_svg
+    mov r15, [sb + SB.len]
+    jmp .emit_r15
+.b32_encode:
+    lea rdi, [output]
+    mov rsi, [fptr]
+    mov rdx, [flen]
+    call b32_encode
+    jmp .emit_rax
+.b32_decode:                        ; text, at most 64 bytes out
+    lea rdi, [output]
+    mov rsi, [fptr]
+    mov rdx, [flen]
+    mov ecx, 64
+    call b32_decode
+    jmp .emit_rax
+.totp_uri:                          ; issuer, username, secret
+    lea rdi, [sb]
+    lea rsi, [output]
+    mov edx, OUT_MAX
+    call sb_init
+    lea rdi, [sb]
+    mov rsi, [fptr]
+    mov rdx, [flen]
+    mov rcx, [fptr + 8]
+    mov r8, [flen + 8]
+    mov r9, [fptr + 16]
+    mov r10, [flen + 16]
+    call totp_uri
+    mov r15, [sb + SB.len]
+    jmp .emit_r15
+.cbor:                              ; -> the bytes the first item takes
+    mov rdi, [fptr]
+    mov rsi, [flen]
+    lea rdx, [items]
+    mov ecx, 512
+    call cbor_decode
+    test rax, rax
+    jz .fail
+    lea rdi, [output]
+    mov rsi, rdx
+    call fmt_u64
+    lea rcx, [output]
+    sub rax, rcx
+    jmp .emit_rax
+.ed25519:                           ; public key, signature, message
+    cmp qword [flen], 32
+    jne .fail
+    cmp qword [flen + 8], 64
+    jne .fail
+    mov rdi, [fptr]
+    mov rsi, [fptr + 8]
+    mov rdx, [fptr + 16]
+    mov rcx, [flen + 16]
+    call ed25519_verify
+    xor r15d, r15d
+    test rax, rax
+    jz .emit_r15
+    jmp .fail
+.webauthn:                          ; "r" or "a", credential JSON, challenge,
+    lea rdi, [arena]                ; rp id, origin, COSE key, counter
+    mov esi, 4 << 20
+    call arena_init
+    test rax, rax
+    jnz .fail
+    lea rax, [arena]
+    mov [request + WA.arena], rax
+    mov rdi, rax
+    mov rsi, [fptr + 8]
+    mov rdx, [flen + 8]
+    call json_parse
+    test rax, rax
+    js .fail
+    mov [request + WA.response], rax
+%macro SLICE 2
+    mov rax, [fptr + 8 * %2]
+    mov [request + %1], rax
+    mov rax, [flen + 8 * %2]
+    mov [request + %1 + 8], rax
+%endmacro
+    SLICE WA.challenge, 2
+    SLICE WA.rpid, 3
+    SLICE WA.origin, 4
+    SLICE WA.key, 5
+    mov rdi, [fptr + 48]
+    mov rsi, [flen + 48]
+    call parse_u64
+    mov [request + WA.counter], rax
+    lea rdi, [request]
+    mov rax, [fptr]
+    cmp byte [rax], 'r'
+    jne .authenticate
+    call wa_register
+    jmp .answered
+.authenticate:
+    call wa_authenticate
+.answered:
+    mov r15, rax
+    lea rdi, [sb]
+    lea rsi, [output]
+    mov edx, OUT_MAX
+    call sb_init
+    lea rdi, [sb]
+    lea rsi, [r15 + '1']            ; '0': error, '1': verified, '2': refused
+    call sb_putc
+    test r15, r15
+    jnz .written
+%macro LINE_SEP 0
+    lea rdi, [sb]
+    mov esi, 10
+    call sb_putc
+    lea rdi, [sb]
+%endmacro
+    cmp qword [request + WA.id], 0
+    je .counts
+    LINE_SEP
+    mov rsi, [request + WA.id]
+    mov rdx, [request + WA.id + 8]
+    call sb_put
+    LINE_SEP
+    mov rsi, [sb + SB.len]
+    lea rax, [output]
+    add rax, rsi
+    mov rdi, rax
+    mov rsi, [request + WA.pubkey]
+    mov rdx, [request + WA.pubkey + 8]
+    mov ecx, B64_URL | B64_NOPAD
+    call b64_encode
+    add [sb + SB.len], rax
+.counts:
+    LINE_SEP
+    mov rsi, [request + WA.new_counter]
+    call sb_put_u64
+    LINE_SEP
+    mov rsi, [request + WA.multi]
+    call sb_put_u64
+    LINE_SEP
+    mov rsi, [request + WA.backed]
+    call sb_put_u64
+.written:
+    mov r15, [sb + SB.len]
+    jmp .emit_r15
 .b64_encode:
     lea rdi, [output]
     mov rsi, [fptr + 8]

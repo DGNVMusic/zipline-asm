@@ -64,3 +64,5 @@ textarea.small{min-height:5rem}
 pre{overflow-x:auto}
 pre.wrap{white-space:pre-wrap}
 img.avatar{width:6rem;height:6rem;border-radius:50%;object-fit:cover}
+.qr{width:13rem;height:13rem;image-rendering:pixelated;border-radius:.5rem}
+[hidden]{display:none!important}

@@ -1,0 +1,29 @@
+{{>head}}
+<h1>{{%settings:mfa.title}}</h1>
+<p class="muted">{{%settings:mfa.description}}</p>
+{{#totp_off}}<form class="card" method="post" action="/dashboard/settings/mfa">
+<h2>{{%settings:mfa.totp.modal.enableTitle}}</h2>
+<p><img class="qr" src="{{qr}}" alt="QR code"></p>
+<p><code data-totp-secret>{{secret}}</code></p>
+<input type="hidden" name="action" value="enable"><input type="hidden" name="secret" value="{{secret}}">
+<label>{{%auth:totp.title}}<input name="code" inputmode="numeric" autocomplete="one-time-code" required minlength="6" maxlength="6"></label>
+<button class="primary">{{%settings:mfa.totp.enable}}</button>
+</form>
+{{/totp_off}}{{#totp_on}}<form class="card" method="post" action="/dashboard/settings/mfa">
+<h2>{{%settings:mfa.totp.modal.disableTitle}}</h2>
+<p class="muted">{{%settings:mfa.totp.modal.disableInstructions}}</p>
+<input type="hidden" name="action" value="disable">
+<label>{{%auth:totp.title}}<input name="code" inputmode="numeric" autocomplete="one-time-code" required minlength="6" maxlength="6"></label>
+<button class="danger">{{%settings:mfa.totp.disable}}</button>
+</form>
+{{/totp_on}}{{#passkeys}}<section class="card">
+<h2>{{%settings:mfa.passkeys.manage}}</h2>
+{{#keys}}<form method="post" action="/dashboard/settings/mfa" class="row" data-confirm="{{%common:actions.remove}}: {{name}}?">
+<input type="hidden" name="action" value="remove"><input type="hidden" name="id" value="{{id}}"><span>{{name}} · {{createdAt|date}} · {{lastUsed|date}}</span><button class="danger">{{%common:actions.remove}}</button></form>
+{{/keys}}<form data-passkey-add hidden>
+<label>{{%settings:mfa.passkeys.namePrompt}}<input name="name" placeholder="{{%settings:mfa.passkeys.namePlaceholder}}" required></label>
+<button class="primary">{{%settings:mfa.passkeys.create}}</button>
+</form>
+<p class="error" role="alert" data-passkey-error hidden>{{%settings:mfa.passkeys.createErrorFallback}}</p>
+</section>
+{{/passkeys}}{{>foot}}

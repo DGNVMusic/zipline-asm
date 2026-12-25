@@ -9,6 +9,7 @@
 extern hex_encode, hex_decode
 extern x25519, x25519_base
 extern chacha20_xor, poly1305, chacha_seal, chacha_open
+extern sha256_desc, hash_oneshot, hkdf_extract, hkdf_expand, tls_expand_label
 
 section .rodata
 LSTR sunscreen, "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
@@ -224,3 +225,131 @@ FUNC test_chacha20_poly1305
     CHECK_EQ rax, -EBADMSG
     CHECK_EQ byte [out2], 0x5a
     ret
+
+section .rodata
+l_derived:  db 7, "derived"
+l_chs:      db 12, "c hs traffic"
+l_shs:      db 12, "s hs traffic"
+l_sap:      db 12, "s ap traffic"
+l_key:      db 3, "key"
+l_iv:       db 2, "iv"
+
+section .bss align=8
+zeros32:  resb 32
+early:    resb 48
+derived:  resb 48
+hs:       resb 48
+traffic:  resb 48
+master:   resb 48
+empty:    resb 48
+
+section .text
+
+; EXPAND secret, label, context, context length, out, out length
+%macro EXPAND 6
+    lea rdi, [sha256_desc]
+    lea rsi, [%1]
+    lea rdx, [%2]
+    lea rcx, [%3]
+    mov r8d, %4
+    lea r9, [%5]
+    mov r10d, %6
+    call tls_expand_label
+%endmacro
+
+; EXTRACT salt, ikm, out     (all 32 bytes)
+%macro EXTRACT 3
+    lea rdi, [sha256_desc]
+    lea rsi, [%1]
+    mov edx, 32
+    lea rcx, [%2]
+    mov r8d, 32
+    lea r9, [%3]
+    call hkdf_extract
+%endmacro
+
+; EXPAND_RFC prk, info, out length
+%macro EXPAND_RFC 3
+    lea rdi, [sha256_desc]
+    lea rsi, [%1]
+    lea rdx, [%2]
+    mov rcx, r12
+    lea r8, [out1]
+    mov r9d, %3
+    call hkdf_expand
+%endmacro
+
+; RFC 5869, appendix A, and the RFC 8448 "simple 1-RTT" key schedule
+FUNC test_hkdf
+    push r12
+    push r13
+    DECODE h1, "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
+    mov r13, rax
+    DECODE h2, "000102030405060708090a0b0c"
+    mov r12, rax
+    lea rdi, [sha256_desc]
+    lea rsi, [h2]
+    mov rdx, r12
+    lea rcx, [h1]
+    mov r8, r13
+    lea r9, [early]
+    call hkdf_extract
+    CHECK_HEX early, 32, "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5"
+    DECODE h3, "f0f1f2f3f4f5f6f7f8f9"
+    mov r12, rax
+    EXPAND_RFC early, h3, 42
+    CHECK_HEX out1, 42, "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
+
+    DECODE h1, "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f"
+    DECODE h2, "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+    lea rdi, [sha256_desc]
+    lea rsi, [h2]
+    mov edx, 80
+    lea rcx, [h1]
+    mov r8d, 80
+    lea r9, [early]
+    call hkdf_extract
+    CHECK_HEX early, 32, "06a6b88c5853361a06104c9ceb35b45cef760014904671014a193f40c15fc244"
+    DECODE h3, "b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+    mov r12, rax
+    EXPAND_RFC early, h3, 82
+    CHECK_HEX out1, 82, "b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71cc30c58179ec3e87c14c01d5c1f3434f1d87"
+
+    lea rdi, [sha256_desc]
+    lea rsi, [zeros32]
+    xor edx, edx
+    lea rcx, [empty]
+    call hash_oneshot_empty
+
+    EXTRACT zeros32, zeros32, early
+    CHECK_HEX early, 32, "33ad0a1c607ec03b09e6cd9893680ce210adf300aa1f2660e1b22e10f170f92a"
+    EXPAND early, l_derived, empty, 32, derived, 32
+    CHECK_HEX derived, 32, "6f2615a108c702c5678f54fc9dbab69716c076189c48250cebeac3576c3611ba"
+    DECODE h1, "8bd4054fb55b9d63fdfbacf9f04b9f0d35e6d63f537563efd46272900f89492d"
+    EXTRACT derived, h1, hs
+    CHECK_HEX hs, 32, "1dc826e93606aa6fdc0aadc12f741b01046aa6b99f691ed221a9f0ca043fbeac"
+    DECODE h2, "860c06edc07858ee8e78f0e7428c58edd6b43f2ca3e6e95f02ed063cf0e1cad8"
+    EXPAND hs, l_chs, h2, 32, traffic, 32
+    CHECK_HEX traffic, 32, "b3eddb126e067f35a780b3abf45e2d8f3b1a950738f52e9600746a0e27a55a21"
+    EXPAND hs, l_shs, h2, 32, traffic, 32
+    CHECK_HEX traffic, 32, "b67b7d690cc16c4e75e54213cb2d37b4e9c912bcded9105d42befd59d391ad38"
+    EXPAND traffic, l_key, empty, 0, out1, 16
+    CHECK_HEX out1, 16, "3fce516009c21727d0f2e4e86ee403bc"
+    EXPAND traffic, l_iv, empty, 0, out1, 12
+    CHECK_HEX out1, 12, "5d313eb2671276ee13000b30"
+    EXPAND hs, l_derived, empty, 32, derived, 32
+    CHECK_HEX derived, 32, "43de77e0c77713859a944db9db2590b53190a65b3ee2e4f12dd7a0bb7ce254b4"
+    EXTRACT derived, zeros32, master
+    CHECK_HEX master, 32, "18df06843d13a08bf2a449844c5f8a478001bc4d4c627984d5a41da8d0402919"
+    DECODE h2, "9608102a0f1ccc6db6250b7b7e417b1a000eaada3daae4777a7686c9ff83df13"
+    EXPAND master, l_sap, h2, 32, traffic, 32
+    CHECK_HEX traffic, 32, "a11af9f05531f856ad47116b45a950328204b4f44bfb6b3a4b4f1f3fcb631643"
+    pop r13
+    pop r12
+    ret
+
+; SHA-256 of nothing into the buffer in rcx
+hash_oneshot_empty:
+    xor esi, esi
+    xor edx, edx
+    jmp hash_oneshot

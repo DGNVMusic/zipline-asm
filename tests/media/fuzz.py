@@ -40,7 +40,9 @@ def encoded(temp, image, name, *command):
     """Run an external encoder over a PNG of the image; {} are in and out."""
     if not shutil.which(command[0]):
         return None
-    source, target = os.path.join(temp, "seed.png"), os.path.join(temp, name)
+    source, target = os.path.join(temp, "seed.ppm" if command[0] == "cjpeg" else "seed.png"), os.path.join(temp, name)
+    if os.path.exists(target):
+        os.unlink(target)
     image.save(source)
     subprocess.run([a.replace("{in}", source).replace("{out}", target) for a in command], capture_output=True)
     if not os.path.exists(target):
@@ -59,6 +61,11 @@ def seeds(temp):
         add("png", test_png.make_png(19, 13, color, depth, lambda x, y: tuple(
             (x * 7 + y + c) % (16 if color == 3 else 1 << depth) for c in range(test_png.CHANNELS[color])),
             palette=palette, interlace=interlace))
+    for options in (["-arithmetic"], ["-arithmetic", "-progressive"], ["-progressive", "-restart", "2B"],
+                    ["-sample", "4x1", "-optimize"], ["-grayscale"]):
+        add("jpg", encoded(temp, picture(), "c.jpg", "cjpeg", *options, "-outfile", "{out}", "{in}"))
+    add("jpg", saved(picture().convert("CMYK"), "JPEG"))
+    add("tif", saved(picture(), "TIFF", compression="jpeg"))
     exif = Image.Exif()
     exif[0x0112] = 6
     add("jpg", saved(picture(), "JPEG", quality=80, exif=exif))

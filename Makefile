@@ -55,6 +55,7 @@ media: build/mediatool
 	$(PYTHON) -I tests/media/test_png.py build/mediatool
 	$(PYTHON) -I tests/media/test_tiff.py build/mediatool
 	$(PYTHON) -I tests/media/test_gif.py build/mediatool
+	$(PYTHON) -I tests/media/test_jpeg.py build/mediatool
 
 # Damaged input for every parser and decoder: none may crash. FUZZ inputs.
 FUZZ ?= 3000

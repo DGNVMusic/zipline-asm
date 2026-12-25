@@ -10,6 +10,7 @@ extern m_fail, m_alloc, m_mark, m_release
 extern out_put, out_byte, out_le16, out_le32, out_pos, out_addr
 extern zlib_inflate, zlib_deflate, lzw_decode, lzw_encode
 extern pic, pic_alloc
+extern jpeg_reset, jpeg_stream, jpeg_size, jpeg_render
 
 %define MAX_PAGES 1024
 %define LZW_TIFF  (8 | 0x100 | 0x200)
@@ -49,6 +50,7 @@ tile_len:   resb VAL_size
 extra:      resb VAL_size
 format:     resb VAL_size
 icc:        resb VAL_size
+jtables:    resb VAL_size
 fields_end:
 ; its layout
 chunk_w:    resq 1
@@ -70,7 +72,7 @@ scalar_tags:
     dw 256, 257, 259, 262, 266, 277, 278, 284, 317, 322, 323, 274
 scalar_count equ ($ - scalar_tags) / 2
 value_tags:
-    dw 258, 273, 279, 320, 324, 325, 338, 339, 34675
+    dw 258, 273, 279, 320, 324, 325, 338, 339, 34675, 347
 value_count equ ($ - value_tags) / 2
 
 section .data.rel.ro align=8
@@ -78,7 +80,7 @@ scalar_places:
     dq p_width, p_height, p_compression, p_photometric, p_fill, p_spp, p_rows, p_planar, p_predictor
     dq p_tile_w, p_tile_h, p_orientation
 value_places:
-    dq depths, strip_at, strip_len, colormap, tile_at, tile_len, extra, format, icc
+    dq depths, strip_at, strip_len, colormap, tile_at, tile_len, extra, format, icc, jtables
 
 section .text
 
@@ -333,6 +335,16 @@ layout:
     cmp rax, 32946
     je .compression_ok
     cmp rax, 32773
+    je .compression_ok
+    cmp rax, 7                      ; JPEG: 8-bit gray, RGB or YCbCr, chunky
+    jne m_fail
+    cmp qword [p_bps], 8
+    jne m_fail
+    cmp qword [p_planar], 1
+    jne m_fail
+    cmp qword [p_spp], 1
+    je .compression_ok
+    cmp qword [p_spp], 3
     jne m_fail
 .compression_ok:
     mov rax, [p_predictor]
@@ -354,6 +366,9 @@ layout:
     mov edx, 1
     cmp rax, 3
     je .paletted
+    mov edx, 3
+    cmp rax, 6                      ; YCbCr only as JPEG converts it back
+    je .ycbcr
     mov edx, 4
     cmp rax, 5
     jne m_fail
@@ -361,6 +376,10 @@ layout:
     cmp [p_spp], rdx
     jb m_fail
     jmp .chunks
+.ycbcr:
+    cmp qword [p_compression], 7
+    jne m_fail
+    jmp .needs
 .paletted:
     cmp qword [p_bps], 8
     ja m_fail
@@ -495,6 +514,100 @@ unpack:
     cmp rax, rbx
     jb m_fail
 .out:
+    pop rbx
+    ret
+
+; jpeg_chunk(rsi = a strip or tile, rdx = its length): a JPEG datastream, with
+; the tables the file may keep apart, into chunk_buf
+jpeg_chunk:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    mov r12, rsi
+    mov r13, rdx
+    call m_mark
+    mov rbx, rax
+    call jpeg_reset
+    cmp qword [jtables + VAL.at], 0
+    je .no_tables
+    mov rdi, [jtables + VAL.at]
+    mov esi, [jtables + VAL.count]
+    lea rax, [rdi + rsi]
+    cmp rax, [input_len]
+    ja m_fail
+    add rdi, [input]
+    call jpeg_stream
+.no_tables:
+    mov rdi, r12
+    mov rsi, r13
+    call jpeg_stream
+    call jpeg_size
+    mov rbp, rax                    ; its width
+    mov r14, rdx
+    imul rax, rdx
+    mov rcx, [chunk_w]
+    imul rcx, [chunk_h]
+    lea rcx, [rcx * 4 + 4096]       ; no datastream far larger than its place
+    cmp rax, rcx
+    ja m_fail
+    lea rdi, [rax * 4]
+    call m_alloc
+    mov r12, rax                    ; its pixels
+    mov rdi, rax
+    mov esi, 1                      ; stored as RGB
+    cmp qword [p_photometric], 6
+    jne .render
+    mov esi, 2
+.render:
+    call jpeg_render
+    ; what of it falls in the chunk, one byte per sample
+    mov rdi, [chunk_buf]
+    mov rcx, [row_bytes]
+    imul rcx, [chunk_h]
+    xor eax, eax
+    rep stosb
+    xor r8d, r8d                    ; row
+.row:
+    cmp r8, r14
+    jae .done
+    cmp r8, [chunk_h]
+    jae .done
+    mov rdi, r8
+    imul rdi, [row_bytes]
+    add rdi, [chunk_buf]
+    mov rsi, r8
+    imul rsi, rbp
+    lea rsi, [r12 + rsi * 4]
+    mov rcx, [chunk_w]
+    cmp rcx, rbp
+    cmova rcx, rbp
+.pixel:
+    mov eax, [rsi]
+    cmp qword [spc], 1
+    je .gray
+    mov [rdi], ax
+    shr eax, 16
+    mov [rdi + 2], al
+    add rdi, 3
+    jmp .next
+.gray:
+    mov [rdi], al
+    inc rdi
+.next:
+    add rsi, 4
+    dec rcx
+    jnz .pixel
+    inc r8
+    jmp .row
+.done:
+    mov rdi, rbx
+    call m_release
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
     pop rbx
     ret
 
@@ -649,9 +762,15 @@ read_chunks:
     ja m_fail
     mov rsi, [input]
     add rsi, r8
+    cmp qword [p_compression], 7
+    jne .unpacked
+    call jpeg_chunk
+    jmp .filled
+.unpacked:
     mov rcx, rbx
     imul rcx, [row_bytes]
     call unpack
+.filled:
 
     xor ebx, ebx                    ; row
 .row:
@@ -797,8 +916,11 @@ to_rgba:
     xor r15d, r15d                  ; associated
     mov rax, [p_photometric]
     mov ebx, 1                      ; base samples
+    cmp rax, 6
+    je .is_rgb
     cmp rax, 2
     jne .not_rgb
+.is_rgb:
     mov ebx, 3
 .not_rgb:
     cmp rax, 5
@@ -819,6 +941,8 @@ to_rgba:
     mov r15d, 1
 .pixel:
     mov rax, [p_photometric]
+    cmp eax, 6
+    je .rgb                         ; JPEG has converted it
     cmp eax, 2
     je .rgb
     cmp eax, 3

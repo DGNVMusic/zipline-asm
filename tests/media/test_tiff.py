@@ -106,6 +106,23 @@ class Decoding(CodecTest):
                 # a format with alpha may be stored premultiplied or not, as its tag says
                 self.assert_pixels(got.pixels, bytes(want), f"{pix_fmt} {algo}", tolerance=1 if channels == 4 else 0)
 
+    def test_jpeg_compressed(self):
+        for mode in ("RGB", "L"):
+            image = picture(mode, size=(147, 101))
+            path = self.path("in.tif")
+            image.save(path, compression="jpeg", quality=85)
+            self.check(path, rgba(Image.open(path)), f"jpeg {mode}", image.size)
+        if shutil.which("tiffcp"):
+            source = self.path("source.tif")
+            picture("RGB", size=(147, 101)).save(source)
+            for options in (["-c", "jpeg", "-r", "32"], ["-c", "jpeg", "-t", "-w", "64", "-l", "32"], ["-c", "jpeg:r", "-r", "64"],
+                            ["-c", "jpeg", "-r", "16"]):
+                if os.path.exists(path):
+                    os.unlink(path)
+                result = run("tiffcp", *options, source, path)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                self.check(path, rgba(Image.open(path)), f"jpeg {options}", (147, 101))
+
     def test_pages(self):
         first, second = picture("RGB", seed=3), picture("RGB", seed=4)
         path = self.path("in.tif")

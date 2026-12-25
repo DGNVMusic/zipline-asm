@@ -53,6 +53,7 @@ media: build/mediatool
 	UPSTREAM=$(if $(wildcard $(UPSTREAM)/node_modules/tsx),$(abspath $(UPSTREAM))) \
 	    $(PYTHON) -I tests/media/test_strip.py build/mediatool
 	$(PYTHON) -I tests/media/test_png.py build/mediatool
+	$(PYTHON) -I tests/media/test_tiff.py build/mediatool
 
 # Damaged input for every parser and decoder: none may crash. FUZZ inputs.
 FUZZ ?= 3000

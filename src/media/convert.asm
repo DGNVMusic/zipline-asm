@@ -6,6 +6,7 @@
 
 extern m_fail, m_alloc, m_sniff, out_put
 extern png_decode, png_encode
+extern tiff_decode, tiff_encode
 
 section .bss align=16
 global pic
@@ -14,14 +15,14 @@ pic: resb PIC_size
 section .data.rel.ro align=8
 ; by FMT_*: decode(in, len) fills pic; encode(quality) writes the output
 decoders:
-    dq 0, 0, png_decode, 0, 0, 0, 0, 0, 0
+    dq 0, 0, png_decode, 0, 0, tiff_decode, 0, 0, 0
 encoders:
-    dq 0, 0, png_encode, 0, 0, 0, 0, 0, 0
+    dq 0, 0, png_encode, 0, 0, tiff_encode, 0, 0, 0
 
 section .rodata
 ; whether the format holds several frames
 animates:
-    db 0, 0, 0, 1, 1, 0, 1, 0, 0
+    db 0, 0, 0, 1, 1, 1, 1, 0, 0
 
 section .text
 

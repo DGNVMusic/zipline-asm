@@ -14,6 +14,7 @@ import sys
 
 try:
     from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
     from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 except ImportError:
     print("TLS crypto differential tests SKIPPED: need the python cryptography package")
@@ -75,7 +76,31 @@ def x25519():
             check(f"wycheproof x25519 {test['tcId']}", got, want)
 
 
+def chacha20_poly1305():
+    sizes = [0, 1, 15, 16, 17, 63, 64, 65, 127, 128, 129, 1000, 16384, 16385, 100000]
+    for size in sizes:
+        for aad_size in (0, 5, 13, 16, 40):
+            key, nonce = RANDOM.randbytes(32), RANDOM.randbytes(12)
+            aad, message = RANDOM.randbytes(aad_size), RANDOM.randbytes(size)
+            sealed = ChaCha20Poly1305(key).encrypt(nonce, message, aad)
+            name = f"chacha20-poly1305 {size}+{aad_size}"
+            check(f"{name} seal", run("S", key, nonce, aad, message), sealed)
+            check(f"{name} open", run("O", key, nonce, aad, sealed), message)
+            bad = bytearray(sealed)
+            bad[RANDOM.randrange(len(bad))] ^= 1
+            check(f"{name} forged", run("O", key, nonce, aad, bytes(bad)), None)
+    if VECTORS:
+        for group, test in vectors("chacha20_poly1305_test"):
+            if group["ivSize"] != 96:
+                continue
+            key, nonce, aad, message = (bytes.fromhex(test[k]) for k in ("key", "iv", "aad", "msg"))
+            sealed = bytes.fromhex(test["ct"] + test["tag"])
+            want = message if test["result"] == "valid" else None
+            check(f"wycheproof chacha {test['tcId']}", run("O", key, nonce, aad, sealed), want)
+
+
 x25519()
+chacha20_poly1305()
 
 for failure in failures[:20]:
     print("FAIL", failure)

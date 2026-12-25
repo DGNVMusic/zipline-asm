@@ -9,7 +9,7 @@ extern write_all
 extern sha1_desc, sha256_desc, sha384_desc, sha512_desc, hash_oneshot, hmac, pbkdf2
 extern secret_encrypt, secret_decrypt, token_create, token_encrypt, token_decrypt
 extern password_hash, password_verify, argon2id, b64_encode, b64_decode, fmt_u64
-extern x25519
+extern x25519, chacha_seal, chacha_open
 
 %define IN_MAX  (1 << 20)
 %define OUT_MAX (1 << 21)
@@ -102,6 +102,8 @@ _start:
     OP '6', .b64_encode
     OP '7', .b64_decode
     OP 'X', .x25519
+    OP 'S', .seal
+    OP 'O', .open
     jmp .fail
 
 .hash:
@@ -246,6 +248,47 @@ _start:
     test rax, rax
     jz .emit_r15
     jmp .fail
+.seal:                              ; key, nonce, aad, message -> ciphertext, tag
+    call .aead_params
+    mov rax, [flen + 24]
+    mov [params + GCM.len], rax
+    lea rcx, [output]
+    add rcx, rax
+    mov [params + GCM.tag], rcx
+    lea rdi, [params]
+    call chacha_seal
+    mov r15, [flen + 24]
+    add r15, 16
+    jmp .emit_r15
+.open:                              ; key, nonce, aad, ciphertext and tag
+    call .aead_params
+    mov rax, [flen + 24]
+    sub rax, 16
+    jb .fail
+    mov [params + GCM.len], rax
+    mov rcx, [fptr + 24]
+    add rcx, rax
+    mov [params + GCM.tag], rcx
+    lea rdi, [params]
+    call chacha_open
+    test rax, rax
+    jnz .fail
+    mov r15, [params + GCM.len]
+    jmp .emit_r15
+.aead_params:
+    mov rax, [fptr]
+    mov [params + GCM.key], rax
+    mov rax, [fptr + 8]
+    mov [params + GCM.iv], rax
+    mov rax, [fptr + 16]
+    mov [params + GCM.aad], rax
+    mov rax, [flen + 16]
+    mov [params + GCM.aad_len], rax
+    mov rax, [fptr + 24]
+    mov [params + GCM.in], rax
+    lea rax, [output]
+    mov [params + GCM.out], rax
+    ret
 .b64_encode:
     lea rdi, [output]
     mov rsi, [fptr + 8]

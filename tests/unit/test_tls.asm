@@ -8,6 +8,11 @@
 
 extern hex_encode, hex_decode
 extern x25519, x25519_base
+extern chacha20_xor, poly1305, chacha_seal, chacha_open
+
+section .rodata
+LSTR sunscreen, "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+LSTR forum, "Cryptographic Forum Research Group"
 
 section .bss align=16
 h1:     resb 2048                   ; decoded inputs
@@ -138,4 +143,84 @@ FUNC test_x25519
     CHECK_EQ rax, -EBADMSG
     pop r13
     pop r12
+    ret
+
+section .bss align=8
+aead:   resb GCM_size
+tag:    resb 16
+
+section .text
+
+; RFC 8439, sections 2.4.2 and 2.5.2
+FUNC test_chacha20_poly1305
+    DECODE h1, "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    DECODE h2, "000000000000004a00000000"
+    lea rdi, [h1]
+    mov esi, 1
+    lea rdx, [h2]
+    lea rcx, [sunscreen]
+    mov r8d, sunscreen_len
+    lea r9, [out1]
+    call chacha20_xor
+    CHECK_HEX out1, sunscreen_len, "6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0bf91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d807ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab77937365af90bbf74a35be6b40b8eedf2785e42874d"
+
+    DECODE h1, "85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b"
+    lea rdi, [out1]
+    lea rsi, [h1]
+    lea rdx, [forum]
+    mov ecx, forum_len
+    call poly1305
+    CHECK_HEX out1, 16, "a8061dc1305136c6c22b8baf0c0127a9"
+
+    ; section 2.8.2
+    DECODE h1, "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"
+    DECODE h2, "070000004041424344454647"
+    DECODE h3, "50515253c0c1c2c3c4c5c6c7"
+    lea rax, [h1]
+    mov [aead + GCM.key], rax
+    lea rax, [h2]
+    mov [aead + GCM.iv], rax
+    lea rax, [h3]
+    mov [aead + GCM.aad], rax
+    mov qword [aead + GCM.aad_len], 12
+    lea rax, [sunscreen]
+    mov [aead + GCM.in], rax
+    mov qword [aead + GCM.len], sunscreen_len
+    lea rax, [out1]
+    mov [aead + GCM.out], rax
+    lea rax, [tag]
+    mov [aead + GCM.tag], rax
+    lea rdi, [aead]
+    call chacha_seal
+    CHECK_HEX out1, sunscreen_len, "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b6116"
+    CHECK_HEX tag, 16, "1ae10b594f09e26a7e902ecbd0600691"
+
+    ; open it again, in place
+    lea rax, [out1]
+    mov [aead + GCM.in], rax
+    lea rdi, [aead]
+    call chacha_open
+    CHECK_EQ rax, 0
+    lea rdi, [out1]
+    mov esi, sunscreen_len
+    lea rdx, [sunscreen]
+    mov ecx, sunscreen_len
+    call mem_eq
+    CHECK_EQ eax, 1
+
+    ; one changed bit is refused, and nothing is written
+    lea rdi, [aead]
+    lea rax, [sunscreen]
+    mov [aead + GCM.in], rax
+    call chacha_seal
+    lea rax, [out1]
+    mov [aead + GCM.in], rax
+    lea rax, [out2]
+    mov [aead + GCM.out], rax
+    mov byte [out2], 0x5a
+    xor byte [tag + 15], 1
+    lea rdi, [aead]
+    call chacha_open
+    CHECK_EQ rax, -EBADMSG
+    CHECK_EQ byte [out2], 0x5a
     ret

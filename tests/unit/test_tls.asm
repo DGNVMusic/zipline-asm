@@ -4,6 +4,7 @@
 %include "macros.inc"
 %include "structs.inc"
 %include "crypto.inc"
+%include "x509.inc"
 %include "test.inc"
 
 extern hex_encode, hex_decode
@@ -12,6 +13,9 @@ extern chacha20_xor, poly1305, chacha_seal, chacha_open
 extern sha256_desc, hash_oneshot, hkdf_extract, hkdf_expand, tls_expand_label
 extern sha384_desc, sha512_desc
 extern ecdsa_p256_verify, ecdsa_p384_verify, rsa_pkcs1_verify, rsa_pss_verify
+extern store_new, store_free, store_add_pem, x509_verify_chain, x509_parse
+extern arena_init, arena_reset, mem_copy
+
 
 section .rodata
 LSTR sunscreen, "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
@@ -22,6 +26,7 @@ h1:     resb 2048                   ; decoded inputs
 h2:     resb 2048
 h3:     resb 2048
 h4:     resb 2048
+guard:  resb ARENA_size
 hexbuf: resb 4096
 out1:   resb 1024
 out2:   resb 1024
@@ -416,3 +421,127 @@ FUNC test_signatures
     pop r12
     pop rbx
     ret
+
+struc CH_CASE
+    .chain    resq 1
+    .count    resq 1
+    .store    resq 1
+    .host     resq 1
+    .host_len resq 1
+    .result   resq 1
+endstruc
+
+section .rodata
+%include "certs.inc"
+
+section .bss align=8
+vc:     resb VC_size
+
+section .text
+
+; certificate chains against the hierarchies gen_certs.py made
+FUNC test_x509_chains
+    push rbx
+    push r12
+    push r13
+    push r14
+    sub rsp, 8
+    lea rbx, [chain_cases]
+    mov r12d, CHAIN_CASES
+.next:
+    call store_new
+    mov r13, rax
+    mov r14, [rbx + CH_CASE.store]
+.root:
+    cmp qword [r14], 0
+    je .verify
+    mov rdi, r13
+    mov rsi, [r14]
+    mov rdx, [r14 + 8]
+    call store_add_pem
+    CHECK_EQ eax, 1
+    add r14, 16
+    jmp .root
+.verify:
+    mov rax, [rbx + CH_CASE.chain]
+    mov [vc + VC.chain], rax
+    mov rax, [rbx + CH_CASE.count]
+    mov [vc + VC.count], rax
+    mov [vc + VC.store], r13
+    mov rax, [rbx + CH_CASE.host]
+    mov [vc + VC.host], rax
+    mov rax, [rbx + CH_CASE.host_len]
+    mov [vc + VC.host_len], rax
+    mov rax, CHAIN_NOW
+    mov [vc + VC.now], rax
+    lea rdi, [vc]
+    call x509_verify_chain
+    CHECK_EQ rax, [rbx + CH_CASE.result]
+    mov rdi, r13
+    call store_free
+    add rbx, CH_CASE_size
+    dec r12d
+    jnz .next
+    add rsp, 8
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; no prefix of a certificate, and no single changed byte, may crash the parser
+FUNC test_x509_fuzz
+    push rbx
+    push r12
+    push r13
+    lea rdi, [guard]
+    mov esi, 8192
+    call arena_init
+    CHECK_EQ rax, 0
+    ; each case ends exactly where the guard page starts
+    mov r12d, crt_leaf_len
+.truncate:
+    lea rdi, [guard]
+    call arena_reset
+    mov rbx, [guard + ARENA.end]
+    sub rbx, r12
+    mov rdi, rbx
+    lea rsi, [crt_leaf]
+    mov rdx, r12
+    call mem_copy
+    lea rdi, [parsed]
+    mov rsi, rbx
+    mov rdx, r12
+    call x509_parse
+    dec r12d
+    jnz .truncate
+
+    mov rbx, [guard + ARENA.end]
+    sub rbx, crt_leaf_len
+    xor r12d, r12d                  ; position
+.mutate:
+    mov r13d, 8                     ; a few values each
+.value:
+    mov rdi, rbx
+    lea rsi, [crt_leaf]
+    mov edx, crt_leaf_len
+    call mem_copy
+    mov eax, r13d
+    imul eax, eax, 37
+    xor [rbx + r12], al
+    lea rdi, [parsed]
+    mov rsi, rbx
+    mov edx, crt_leaf_len
+    call x509_parse
+    dec r13d
+    jnz .value
+    inc r12d
+    cmp r12d, crt_leaf_len
+    jb .mutate
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+section .bss align=8
+parsed: resb CERT_size

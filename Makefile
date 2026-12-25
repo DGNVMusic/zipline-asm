@@ -12,7 +12,7 @@ UPSTREAM  ?= ../zipline
 # A python that can import playwright, for the browser tests.
 PYTHON    ?= python3
 
-.PHONY: all test unit purity integration differential database media browser clean
+.PHONY: all test unit purity integration differential database media fuzz browser clean
 
 all: build/zipline
 
@@ -36,7 +36,7 @@ build/%.o: %.asm $(INCLUDES)
 	@mkdir -p $(@D)
 	$(NASM) $(NASMFLAGS) -o $@ $<
 
-test: unit purity integration media differential database browser
+test: unit purity integration media fuzz differential database browser
 
 unit: build/unit-tests
 	build/unit-tests
@@ -52,6 +52,12 @@ integration: build/zipline build/nettool
 media: build/mediatool
 	UPSTREAM=$(if $(wildcard $(UPSTREAM)/node_modules/tsx),$(abspath $(UPSTREAM))) \
 	    $(PYTHON) -I tests/media/test_strip.py build/mediatool
+	$(PYTHON) -I tests/media/test_png.py build/mediatool
+
+# Damaged input for every parser and decoder: none may crash. FUZZ inputs.
+FUZZ ?= 3000
+fuzz: build/mediatool
+	$(PYTHON) -I tests/media/fuzz.py build/mediatool $(FUZZ)
 
 differential: build/zipline build/cryptool build/dbtool
 	@if command -v node >/dev/null; then \

@@ -1,13 +1,15 @@
 ; Test-only front end to the media jobs.
 ;   mediatool strip IN OUT          takes the metadata out
 ;   mediatool sniff IN              prints the format number
+;   mediatool decode IN OUT         the picture as decode_job writes it
+;   mediatool convert IN OUT FORMAT QUALITY   FORMAT as FMT_*
 ; Prints the job's flags. Exit status: the MEDIA_* of the job.
 
 %include "macros.inc"
 %include "media.inc"
 
 extern media_run, media_release, media_out, media_out_len, media_flags
-extern m_sniff, strip_job, read_file, write_all, fmt_u64
+extern m_sniff, strip_job, decode_job, convert_job, read_file, write_all, fmt_u64
 
 %define IN_MAX (256 << 20)
 %define MAP_NORESERVE 0x4000
@@ -21,6 +23,8 @@ number:   resb 32
 section .rodata
 cmd_strip: db "strip", 0
 cmd_sniff: db "sniff", 0
+cmd_decode: db "decode", 0
+cmd_convert: db "convert", 0
 
 section .text
 
@@ -35,6 +39,21 @@ is_command:
     inc rdi
     inc rsi
     jmp .next
+.out:
+    ret
+
+; number_of(rdi = digits) -> rax
+number_of:
+    xor eax, eax
+.digit:
+    movzx edx, byte [rdi]
+    sub edx, '0'
+    cmp edx, 9
+    ja .out
+    imul rax, rax, 10
+    add rax, rdx
+    inc rdi
+    jmp .digit
 .out:
     ret
 
@@ -121,15 +140,36 @@ _start:
 .not_sniff:
     cmp qword [r15], 4
     jb fail
+    xor ecx, ecx
+    xor r8d, r8d
     mov rdi, r14
     lea rsi, [cmd_strip]
     call is_command
+    lea rbx, [strip_job]
+    je .run
+    mov rdi, r14
+    lea rsi, [cmd_decode]
+    call is_command
+    lea rbx, [decode_job]
+    je .run
+    mov rdi, r14
+    lea rsi, [cmd_convert]
+    call is_command
     jne fail
-    lea rdi, [strip_job]
+    cmp qword [r15], 6
+    jb fail
+    mov rdi, [r15 + 48]
+    call number_of
+    mov r12, rax
+    mov rdi, [r15 + 40]
+    call number_of
+    mov rcx, rax                    ; format
+    mov r8, r12                     ; quality
+    lea rbx, [convert_job]
+.run:
+    mov rdi, rbx
     mov rsi, [input]
     mov rdx, [in_len]
-    xor ecx, ecx
-    xor r8d, r8d
     call media_run
     test eax, eax
     jnz .failed

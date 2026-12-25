@@ -1,0 +1,280 @@
+name: CI
+
+# Releases are CalVer tags, vYYYY.0M.MICRO: v2026.12.0, then v2026.12.1, then
+# v2027.01.0. MICRO counts the releases within a month, from 0.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # All of `make test` and the purity checks on both. Each runs in a container
+  # that shares the runner's Docker and network: see .github/scripts/make-test.sh.
+  build:
+    name: Build and test (${{ matrix.distro }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: ubuntu-24.04
+            image: ubuntu:24.04
+            nasmflags: ""
+          # NASM 2.16.03: the flags from "Newer NASM" in README.md
+          - distro: debian-trixie
+            image: debian:trixie
+            nasmflags: "-f elf64 -g -F dwarf -I include/ -I tests/unit/"
+    steps:
+      - uses: actions/checkout@v7
+
+      # A suite that cannot find one of these passes with SKIPPED.
+      - name: Pull the images the tests start
+        run: |
+          docker pull postgres:16
+          docker pull versity/versitygw:v1.12.0
+
+      - name: Build, run make test, check that the binary is static
+        env:
+          IMAGE: ${{ matrix.image }}
+          NASMFLAGS_OVERRIDE: ${{ matrix.nasmflags }}
+        run: |
+          docker run --rm --init --network host \
+              -v /var/run/docker.sock:/var/run/docker.sock \
+              -v "$(command -v docker)":/usr/local/bin/docker:ro \
+              -v "$PWD":/src -w /src -e NASMFLAGS_OVERRIDE \
+              "$IMAGE" bash .github/scripts/make-test.sh
+
+      - name: Keep the binary for the release
+        if: startsWith(github.ref, 'refs/tags/v') && matrix.distro == 'ubuntu-24.04'
+        uses: actions/upload-artifact@v7
+        with:
+          name: zipline
+          path: build/zipline
+          if-no-files-found: error
+
+  # "Quick start" in README.md, against a service container for step 2.
+  quickstart:
+    name: README quick start
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: zipline
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      LOGIN: '{"username":"administrator","password":"change-me-please"}'
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the tools and build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y make nasm binutils curl
+          make -j"$(nproc)"
+
+      - name: Create .env
+        run: |
+          cat > .env <<EOF
+          CORE_SECRET=$(head -c 48 /dev/urandom | base64 | tr -d '/+=\n')
+          DATABASE_URL=postgresql://postgres:zipline@127.0.0.1:5432/zipline
+          CORE_HOSTNAME=127.0.0.1
+          CORE_PORT=3000
+          EOF
+          chmod 600 .env
+
+      - name: Start the server, which creates and migrates the database
+        run: |
+          set -a; . ./.env; set +a
+          ./build/zipline > build/zipline.log 2>&1 &
+          echo $! > build/zipline.pid
+          health=$(curl -sS --fail-with-body --retry 30 --retry-delay 1 --retry-connrefused \
+              http://127.0.0.1:3000/api/healthcheck)
+          echo "$health"
+          [ "$health" = '{"pass":true}' ]
+          cat build/zipline.log
+          migrations=(assets/drizzle/*/migration.sql)
+          grep -qE "database is up to date applied=${#migrations[@]}\$" build/zipline.log
+          grep -q 'server started' build/zipline.log
+
+      - name: Create the administrator
+        run: |
+          curl -sS --fail-with-body -H 'content-type: application/json' -d "$LOGIN" \
+              http://127.0.0.1:3000/api/setup; echo
+
+      - name: Upload a file and download it back
+        run: |
+          curl -sS --fail-with-body -c build/cookies -H 'content-type: application/json' -d "$LOGIN" \
+              http://127.0.0.1:3000/api/auth/login; echo
+          TOKEN=$(curl -sS --fail-with-body -b build/cookies http://127.0.0.1:3000/api/user/token |
+              sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+          [ -n "$TOKEN" ]
+          head -c 1000000 /dev/urandom > build/test.bin
+          URL=$(curl -sS --fail-with-body -H "authorization: $TOKEN" -F file=@build/test.bin \
+              http://127.0.0.1:3000/api/upload | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
+          echo "$URL"
+          [ -n "$URL" ]
+          # shellcheck disable=SC2001  # the README's command
+          code=$(curl -sS -o build/downloaded.bin -w '%{http_code}' "$(echo "$URL" | sed 's#/u/#/raw/#')")
+          echo "$code"
+          [ "$code" = 200 ]
+          cmp build/test.bin build/downloaded.bin && echo identical
+
+      - name: Stop the server
+        if: always()
+        run: |
+          if [ -f build/zipline.pid ]; then kill "$(cat build/zipline.pid)" || true; fi
+          cat build/zipline.log || true
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, quickstart, docker]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check that the tag is CalVer
+        run: |
+          if ! [[ "$GITHUB_REF_NAME" =~ ^v20[0-9]{2}\.(0[1-9]|1[0-2])\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::$GITHUB_REF_NAME is not vYYYY.0M.MICRO, such as v2026.12.0"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: zipline
+          path: dist/binary
+
+      - name: Package
+        run: |
+          name="zipline-asm-$GITHUB_REF_NAME-linux-x86_64"
+          mkdir "dist/$name"
+          # artifacts do not keep the execute bit
+          install -m 755 dist/binary/zipline "dist/$name/zipline"
+          install -m 644 LICENSE README.md "dist/$name/"
+          tar -C dist --owner=0 --group=0 -czf "dist/$name.tar.gz" "$name"
+          cd dist
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          sha256sum -c "$name.tar.gz.sha256"
+          tar -tzvf "$name.tar.gz"
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.tar.gz.sha256 \
+              --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+
+  # The FROM scratch image of the Dockerfile, booted and used.
+  docker:
+    name: Docker smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: zipline
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build the image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: zipline-asm:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # On the service's network, so that the server has to look its host up.
+      - name: Boot and use the image
+        run: |
+          bash .github/scripts/docker-smoke.sh zipline-asm:ci \
+              postgresql://postgres:zipline@postgres:5432/zipline \
+              --network "${{ job.services.postgres.network }}" -p 127.0.0.1:3000:3000
+
+  # ghcr.io/<owner>/<repository>: "latest" from main, the version from a tag.
+  publish:
+    name: Publish image
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: [build, quickstart, docker]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check that the tag is CalVer
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          if ! [[ "$GITHUB_REF_NAME" =~ ^v20[0-9]{2}\.(0[1-9]|1[0-2])\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::$GITHUB_REF_NAME is not vYYYY.0M.MICRO, such as v2026.12.0"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # It also lower-cases the name, which the registry insists on.
+      - name: Choose the tags
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          flavor: latest=false
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=match,pattern=v(.*),group=1
+
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha

@@ -114,9 +114,25 @@ only that they delete what has expired. The dashboard pages are covered by
 Upstream's `ctl export-config` crashes, so the comparison patches the temporary copy of upstream that
 it runs.
 
-Known gaps: `/api/version` answers `6001` until the HTTP client of phase 7; the thumbnails action
-answers `9002` until phase 11; unknown keys in `websiteExternalLinks` are kept, where upstream drops
-them; the `issues` of a `1022` are worded differently.
+Known gaps: the thumbnails action answers `9002` until phase 11; unknown keys in
+`websiteExternalLinks` are kept, where upstream drops them; the `issues` of a `1022` are worded
+differently.
+
+### Phase 7 status (2026-12-25)
+
+Done. The crypto primitives are tested against RFC and NIST vectors in unit tests, and against
+Node on random inputs (`tests/differential/tlscrypto.py`). `tests/integration/test_net.py` runs the
+resolver against a mock name server and the TLS client against OpenSSL servers, including bad,
+expired and wrong-host certificates; the same were checked by hand against real hosts.
+`build/nettool` resolves names and fetches URLs for those tests. IPv4 and TLS 1.3 only. No security
+review.
+
+### Phase 8 status (2026-12-25)
+
+Done. Webhooks and OAuth are compared with upstream on the same requests, against mock receivers and
+a mock OpenID Connect provider, and S3 with both servers on one bucket. MinIO's images could not be
+pulled, so the S3 server in the tests is versitygw; the request signatures are also checked against
+AWS's published examples in the unit tests. The known differences are listed in the README.
 
 Notes on specific phases:
 

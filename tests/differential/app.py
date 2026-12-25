@@ -26,7 +26,7 @@ import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "database"))
-from harness import IMAGE, SECRET, Mock, Postgres, docker, free_port  # noqa: E402
+from harness import IMAGE, SECRET, Bucket, Mock, Postgres, docker, free_port  # noqa: E402
 
 sys.path.insert(0, HERE)
 from features import features  # noqa: E402
@@ -34,6 +34,7 @@ from ctl import ctl  # noqa: E402
 from ratelimit import ratelimits  # noqa: E402
 from webhooks import ENV as HOOKS, webhooks  # noqa: E402
 from oauth import Provider, env as oauth_env, oauth
+from s3 import env as s3_env, s3
 
 BINARY = os.path.abspath(sys.argv[1])
 UPSTREAM = os.path.abspath(sys.argv[2])
@@ -588,6 +589,22 @@ def main():
                               {"NODE_ENV": "development", **oauth_env(mocks[1])}))
             d.sides = tuple(sides)
             oauth(d, mocks, providers)
+
+            # and with the files in a bucket
+            for side in sides:
+                side.close()
+            bucketed = os.path.join(directory, "s3")
+            os.mkdir(bucketed)
+            bucket = Bucket()
+            try:
+                sides = [Side("rewrite", bucketed, [BINARY], bucketed,
+                              {"ZIPLINE_WORKERS": "2", **s3_env(bucket, "rewrite")})]
+                sides.append(Side("upstream", bucketed, ["node", "--import", "tsx", "./src/server"], copy,
+                                  {"NODE_ENV": "development", **s3_env(bucket, "upstream")}))
+                d.sides = tuple(sides)
+                s3(d, bucket, multipart)
+            finally:
+                bucket.close()
         finally:
             for side in sides:
                 side.close()

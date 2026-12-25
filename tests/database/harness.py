@@ -98,6 +98,63 @@ class Request:
         return dict(urllib.parse.parse_qsl(self.body.decode(), keep_blank_values=True))
 
 
+class Bucket:
+    """versitygw with the posix backend: a bucket is a directory, an object a file."""
+
+    IMAGE = os.environ.get("ZIPLINE_TEST_S3", "versity/versitygw:v1.12.0")
+    ACCESS, SECRET = "testaccess", "testsecret/with+odd=chars"
+    NAME = "zipline-test"
+
+    def __init__(self):
+        self.container = f"zipline-asm-s3-{os.getpid()}"
+        docker("run", "-d", "--rm", "--name", self.container, "-p", "127.0.0.1::7070", "-v", "/data",
+               "-e", f"ROOT_ACCESS_KEY={self.ACCESS}", "-e", f"ROOT_SECRET_KEY={self.SECRET}",
+               "-e", "VGW_BACKEND=posix", "-e", "VGW_BACKEND_ARG=/data", self.IMAGE)
+        port = int(docker("port", self.container, "7070").stdout.split(":")[-1])
+        self.endpoint = f"http://127.0.0.1:{port}"
+        docker("exec", self.container, "mkdir", "-p", f"/data/{self.NAME}")
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                socket.create_connection(("127.0.0.1", port), 1).close()
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.1)
+
+    def close(self):
+        docker("rm", "-f", "-v", self.container, check=False)
+
+    def shell(self, command, **kwargs):
+        return docker("exec", "-i", self.container, "sh", "-c", command, **kwargs).stdout
+
+    def empty(self):
+        self.shell(f"rm -rf /data/{self.NAME} && mkdir /data/{self.NAME}")
+
+    def objects(self):
+        """{key: size}"""
+        listing = self.shell(f"cd /data/{self.NAME} && find . -type f -exec stat -c '%s %n' {{}} +")
+        found = {}
+        for line in listing.splitlines():
+            size, path = line.split(" ", 1)
+            if not path.startswith("./.sgwtmp/"):
+                found[path[2:]] = int(size)
+        return found
+
+    def env(self, **extra):
+        return {
+            "DATASOURCE_TYPE": "s3",
+            "DATASOURCE_S3_ACCESS_KEY_ID": self.ACCESS,
+            "DATASOURCE_S3_SECRET_ACCESS_KEY": self.SECRET,
+            "DATASOURCE_S3_REGION": "us-east-1",
+            "DATASOURCE_S3_BUCKET": self.NAME,
+            "DATASOURCE_S3_ENDPOINT": self.endpoint,
+            "DATASOURCE_S3_FORCE_PATH_STYLE": "true",
+            **extra,
+        }
+
+
 class Mock:
     """An HTTP server that records what it is asked. `answer(request)` returns
     (status, body) or (status, body, headers); a dict or list body is JSON."""

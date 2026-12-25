@@ -10,7 +10,6 @@ import hashlib
 import io
 import json
 import os
-import socket
 import subprocess
 import sys
 import time
@@ -22,7 +21,7 @@ import zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_app import BINARY, App, Postgres  # noqa: E402  (takes the binary from argv)
 import test_app  # noqa: E402
-from harness import Mock, docker  # noqa: E402
+from harness import Bucket, Mock  # noqa: E402
 
 
 def setUpModule():
@@ -658,60 +657,6 @@ class OAuth(Remote):
         self.assertEqual([p["provider"] for p in response.json], ["GOOGLE"])
 
 
-class Bucket:
-    """versitygw with the posix backend: a bucket is a directory, an object a file."""
-
-    IMAGE = os.environ.get("ZIPLINE_TEST_S3", "versity/versitygw:v1.12.0")
-    ACCESS, SECRET = "testaccess", "testsecret/with+odd=chars"
-    NAME = "zipline-test"
-
-    def __init__(self):
-        self.container = f"zipline-asm-s3-{os.getpid()}"
-        docker("run", "-d", "--rm", "--name", self.container, "-p", "127.0.0.1::7070", "-v", "/data",
-               "-e", f"ROOT_ACCESS_KEY={self.ACCESS}", "-e", f"ROOT_SECRET_KEY={self.SECRET}",
-               "-e", "VGW_BACKEND=posix", "-e", "VGW_BACKEND_ARG=/data", self.IMAGE)
-        port = int(docker("port", self.container, "7070").stdout.split(":")[-1])
-        self.endpoint = f"http://127.0.0.1:{port}"
-        docker("exec", self.container, "mkdir", "-p", f"/data/{self.NAME}")
-        deadline = time.monotonic() + 30
-        while True:
-            try:
-                socket.create_connection(("127.0.0.1", port), 1).close()
-                break
-            except OSError:
-                if time.monotonic() > deadline:
-                    raise
-                time.sleep(0.1)
-
-    def close(self):
-        docker("rm", "-f", self.container, check=False)
-
-    def shell(self, command, **kwargs):
-        return docker("exec", "-i", self.container, "sh", "-c", command, **kwargs).stdout
-
-    def objects(self):
-        """{key: size}"""
-        listing = self.shell(f"cd /data/{self.NAME} && find . -type f -exec stat -c '%s %n' {{}} +")
-        found = {}
-        for line in listing.splitlines():
-            size, path = line.split(" ", 1)
-            if not path.startswith("./.sgwtmp/"):
-                found[path[2:]] = int(size)
-        return found
-
-    def env(self, **extra):
-        return {
-            "DATASOURCE_TYPE": "s3",
-            "DATASOURCE_S3_ACCESS_KEY_ID": self.ACCESS,
-            "DATASOURCE_S3_SECRET_ACCESS_KEY": self.SECRET,
-            "DATASOURCE_S3_REGION": "us-east-1",
-            "DATASOURCE_S3_BUCKET": self.NAME,
-            "DATASOURCE_S3_ENDPOINT": self.endpoint,
-            "DATASOURCE_S3_FORCE_PATH_STYLE": "true",
-            **extra,
-        }
-
-
 class S3(Remote):
     @classmethod
     def setUpClass(cls):
@@ -722,7 +667,7 @@ class S3(Remote):
         cls.bucket.close()
 
     def setUp(self):
-        self.bucket.shell(f"rm -rf /data/{self.bucket.NAME} && mkdir /data/{self.bucket.NAME}")
+        self.bucket.empty()
 
     def s3_app(self, workers=1, **env):
         return self.app(workers=workers, **self.bucket.env(**env))
@@ -866,11 +811,21 @@ class S3(Remote):
     def test_orphaned_thumbnails_are_removed(self):
         app = self.s3_app(TASKS_CLEAN_THUMBNAILS_INTERVAL="1s", DATASOURCE_S3_SUBDIRECTORY="sub")
         self.bucket.shell(f"mkdir /data/{self.bucket.NAME}/sub && cd /data/{self.bucket.NAME}/sub && "
-                          "echo x > .thumbnail.orphan.jpg && echo y > keep.bin")
+                          "echo x > .thumbnail.orphan.jpg && echo y > keep.bin && "
+                          "echo z > '.thumbnail.a&b<c>.jpg'")
         deadline = time.monotonic() + 15
-        while "sub/.thumbnail.orphan.jpg" in self.bucket.objects() and time.monotonic() < deadline:
+        while len(self.bucket.objects()) > 1 and time.monotonic() < deadline:
             time.sleep(0.1)
         self.assertEqual(self.bucket.objects(), {"sub/keep.bin": 2})
+        self.clean_log(app)
+
+    def test_a_listing_of_many_pages(self):
+        app = self.s3_app()
+        # more than the 1000 keys of one answer, with names XML has to escape
+        self.bucket.shell(f"cd /data/{self.bucket.NAME} && for i in $(seq 1 2100); do echo x > \"n$i\"; done && "
+                          "printf abc > \"a&b<c>'d.bin\"")
+        response = app.get("/api/server/status", auth=True)
+        self.assertEqual(response.json["storage"]["used"], 2100 * 2 + 3, response)
         self.clean_log(app)
 
     def test_import_dir(self):

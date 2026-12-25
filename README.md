@@ -17,7 +17,7 @@ assembly. No libc, no libraries, only raw Linux system calls. It is a proof of c
 
 ## Status
 
-Phases 0 to 6 of [PLAN.md](PLAN.md) are done: **ShareX and curl can upload and download, and there is a
+Phases 0 to 8 of [PLAN.md](PLAN.md) are done: **ShareX and curl can upload and download, and there is a
 dashboard** for files, folders, tags, short URLs, file requests, statistics, users, invites and the
 server's settings. It is rendered on the server and most of it works without JavaScript; a small script
 adds drag and drop, copy buttons, delete confirmations, uploads in chunks, choosing an avatar and
@@ -42,6 +42,10 @@ and the PWA manifest. Some labels on the newer pages are in English only.
 | Folders (also public ones) and tags | `/api/user/folders`, `/api/user/tags`, `/api/server/folder/:id` |
 | Users, quotas, invites, registration | `/api/users`, `/api/auth/invites`, `/api/auth/register` |
 | Server settings, applied without a restart | `/api/server/settings` |
+| Sign-in with Discord, Google, GitHub or an OpenID Connect provider, and linking them to an account | `/api/auth/oauth/*` |
+| Webhooks (JSON and Discord) for uploads, short URLs and file requests | |
+| Version check | `/api/version` |
+| Files on disk, or in an S3 bucket | |
 | Avatar, quick links, view settings, activity | `PATCH /api/user`, `/api/user/avatar`, `/api/user/activity` |
 | Public and web configuration, themes, disk status | `/api/server/public`, `/api/server/settings/web`, `/api/server/themes`, `/api/server/status` |
 | Statistics | `/api/stats` |
@@ -68,9 +72,8 @@ It has had no security review. Keys and passwords are not wiped from memory afte
 Not built yet:
 
 - Turning two-factor codes on or off.
-- Thumbnails, image compression, GPS removal (uploads keep their metadata), webhooks, S3, OAuth,
-  passkeys, Discord component layouts.
-- `/api/version` answers `6001`: there is no way to ask GitHub yet.
+- Thumbnails, image compression, GPS removal (uploads keep their metadata), passkeys, Discord
+  component layouts.
 - File pages: `/view` only asks for a password or links to the file. In the dashboard, only images,
   video and audio are previewed.
 
@@ -98,14 +101,28 @@ Different on purpose, or simpler:
 - Pages that are not found answer in plain text outside `/api/`.
 - Views are de-duplicated by the address of the connection, so behind a reverse proxy by the proxy's.
   `CORE_TRUST_PROXY` is only used by rate limits, for IPv4 proxies.
+- In the `{file.name}` style texts of webhooks and Discord embeds, dates are written in UTC as en-US
+  does; a locale or time zone named there is ignored. `::upper` and friends cover ASCII and Latin-1.
+- An unfinished OAuth sign-in is kept in a cookie of its own, as there is no session cookie before
+  signing in. Profile pictures over 4 MB are not taken.
+
+S3:
+
+- A file is fetched from the bucket into `CORE_TEMP_DIRECTORY` before it is served or put in a ZIP,
+  so downloads start later than upstream's and need the space. A range is fetched alone.
+- Renaming a file over 5 GB fails: it is copied in one request.
+- The bucket settings are read from the environment only.
+- Tested against versitygw, not against AWS or MinIO. The request signatures are checked against
+  AWS's published examples.
 
 Server and database:
 
 - IPv4 only; no IPv6 or Unix socket for `CORE_HOSTNAME`.
-- The database host must be an IPv4 address or `localhost`. There is no DNS client yet, so a Docker
-  Compose service name does not work.
-- Database connections are not encrypted, and `sslmode=require` and stricter are refused. Passwords
-  are checked with SCRAM-SHA-256 or sent in clear if the server asks; `md5` is not supported.
+- Outgoing connections (database, webhooks, OAuth, S3, version check) are IPv4 only.
+- TLS is 1.3 only, so a server limited to 1.2 cannot be reached. It is this project's own code and
+  has had no security review. Client certificates are not supported.
+- Database passwords are checked with SCRAM-SHA-256 or sent in clear if the server asks; `md5` is
+  not supported.
 - No CORS headers or `OPTIONS` preflight. Dashboard forms sent from another site are refused.
 - Requests sent with `Transfer-Encoding: chunked` get a 501.
 - Log timestamps are UTC, not local time.
@@ -128,6 +145,17 @@ export CORE_SECRET="$(head -c 48 /dev/urandom | base64 | tr -d '/+=\n')"   # kee
 ```
 
 Files go to `./uploads` unless `DATASOURCE_LOCAL_DIRECTORY` says otherwise.
+
+To keep them in a bucket instead:
+
+```sh
+export DATASOURCE_TYPE=s3
+export DATASOURCE_S3_BUCKET=zipline
+export DATASOURCE_S3_ACCESS_KEY_ID=... DATASOURCE_S3_SECRET_ACCESS_KEY=...
+export DATASOURCE_S3_REGION=eu-central-1        # default us-east-1
+# a server other than AWS:
+export DATASOURCE_S3_ENDPOINT=https://s3.example.com DATASOURCE_S3_FORCE_PATH_STYLE=true
+```
 
 Then open <http://127.0.0.1:3000>. The first visit asks you to create the administrator. ShareX
 configs are under Settings.
@@ -191,7 +219,8 @@ make test
 Also needs Python 3, `binutils` and `curl`.
 
 - The database and application tests start a throwaway PostgreSQL in Docker (`docker pull
-  postgres:16` first) and are skipped without it.
+  postgres:16` first) and are skipped without it. The S3 tests also need
+  `versity/versitygw:v1.12.0`, or another image named in `ZIPLINE_TEST_S3`.
 - The differential tests compare crypto and JSON with Node, and run upstream next to the rewrite to
   compare their answers to the same requests. They need `node` and the original with its
   dependencies installed (`UPSTREAM=../zipline` by default), and are skipped otherwise.
@@ -210,16 +239,24 @@ Names match upstream, including the `NAME_FILE` form that reads the value from a
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `CORE_SECRET` | | Required, at least 32 characters |
-| `DATABASE_URL` | | `postgresql://user:password@host:port/database` |
+| `DATABASE_URL` | | `postgresql://user:password@host:port/database`, with `sslmode`, `ssl`, `sslrootcert` and `uselibpqcompat` as upstream reads them |
 | `DATABASE_USERNAME`, `_PASSWORD`, `_HOST`, `_PORT`, `_NAME` | | All five, instead of `DATABASE_URL` |
+| `PGSSLMODE` | | When the URL says nothing about TLS |
+| `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` | | Replace, or add to, the system's trusted roots |
 | `CORE_PORT` | `3000` | |
 | `CORE_HOSTNAME` | `0.0.0.0` | IPv4 address or `localhost` |
-| `DATASOURCE_TYPE` | `local` | Only `local` |
+| `DATASOURCE_TYPE` | `local` | `local` or `s3` |
 | `DATASOURCE_LOCAL_DIRECTORY` | `./uploads` | |
+| `DATASOURCE_S3_BUCKET`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY` | | Required for `s3` |
+| `DATASOURCE_S3_REGION` | `us-east-1` | |
+| `DATASOURCE_S3_ENDPOINT`, `_FORCE_PATH_STYLE`, `_SUBDIRECTORY` | | |
+| `ZIPLINE_GITHUB_TOKEN`, `ZIPLINE_GIT_SHA` | | For the version check |
+| `ZIPLINE_GITHUB_API_URL`, `ZIPLINE_OAUTH_TEST_URL` | | For the tests only: they redirect the version check and the OAuth providers. Do not set them |
 | `ZIPLINE_WORKERS` | `16` | New in this rewrite, 1 to 256 |
 | `ZIPLINE_NO_COLOR` | | Any value turns log colour off |
 
-The upload, URL, website and feature settings that upstream keeps in its database (`FILES_*`, `URLS_*`,
+The upload, URL, website, feature, webhook and OAuth settings that upstream keeps in its database
+(`HTTP_WEBHOOK_*`, `DISCORD_*`, `OAUTH_*`, `FILES_*`, `URLS_*`,
 `WEBSITE_TITLE`, `WEBSITE_THEME_*`, `PWA_*`,
 `CORE_RETURN_HTTPS_URLS`, `CORE_DEFAULT_DOMAIN`, `CORE_TEMP_DIRECTORY`, `FEATURES_ROBOTS_TXT`,
 `FEATURES_HEALTHCHECK`, `FEATURES_DELETE_ON_MAX_VIEWS`) are read from the same table, and the same
@@ -231,8 +268,9 @@ variables override them.
 include/    system call numbers, macros, structs
 src/core/   strings, text, JSON, arena, time, logging, environment, settings
 src/db/     PostgreSQL protocol, SCRAM, migrations
-src/crypto/ hashes, HMAC, AES-GCM, argon2id, hex and base64, randomness
-src/net/    listening socket, HTTP parser, multipart, responses, connection loop
+src/crypto/ hashes, HMAC, AES-GCM, ChaCha20-Poly1305, argon2id, X25519, ECDSA, RSA, X.509, SigV4
+src/net/    listening socket, HTTP parser, multipart, responses, connection loop; DNS, TLS 1.3 and
+            HTTP clients
 src/app/    routes, accounts, uploads, file serving, short URLs, master and worker processes
 src/web/    dashboard pages, HTML templates, translations, themes, stylesheet and script
 assets/     upstream's migrations, type and word lists, translations, themes and icons, embedded

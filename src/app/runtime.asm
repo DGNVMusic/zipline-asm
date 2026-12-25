@@ -12,6 +12,7 @@ extern env_setting, parse_u64, parse_size, parse_duration, trim, make_cuid
 extern db_arena_ready, db_exec, db_text, db_params, db_conn, pg_close
 extern cfg_db_enabled
 extern log_begin, log_msg, log_kv, log_end
+extern ds_s3, s3_access, s3_secret, s3_region, s3_bucket, s3_endpoint, s3_path_style, s3_subdir
 
 %define T_BOOL  0
 %define T_NUM   1
@@ -333,7 +334,16 @@ LSTR t_true, "true"
 LSTR t_false, "false"
 LSTR t_temp_suffix, "/uploads/.tmp"
 LSTR msg_secret, "CORE_SECRET must be set, at least 32 characters long and not 'changethis'"
-LSTR msg_s3, "DATASOURCE_TYPE: only 'local' is supported so far"
+LSTR msg_s3, "DATASOURCE_TYPE: must be 'local' or 's3'"
+LSTR msg_s3_settings, "DATASOURCE_TYPE is s3: DATASOURCE_S3_ACCESS_KEY_ID, _SECRET_ACCESS_KEY, _REGION and _BUCKET are required"
+LSTR n_s3, "s3"
+LSTR n_access, "DATASOURCE_S3_ACCESS_KEY_ID"
+LSTR n_secret_key, "DATASOURCE_S3_SECRET_ACCESS_KEY"
+LSTR n_region, "DATASOURCE_S3_REGION"
+LSTR n_bucket, "DATASOURCE_S3_BUCKET"
+LSTR n_endpoint, "DATASOURCE_S3_ENDPOINT"
+LSTR n_path_style, "DATASOURCE_S3_FORCE_PATH_STYLE"
+LSTR n_subdir, "DATASOURCE_S3_SUBDIRECTORY"
 LSTR msg_ignored, "ignoring invalid value"
 LSTR msg_routes, "filesRoute and urlsRoute cannot match unless both are /"
 LSTR msg_gps, "filesRemoveGpsMetadata is on but GPS removal is not implemented yet: uploads keep their metadata"
@@ -429,6 +439,65 @@ keep:
     mov rdx, r12
     add rsp, 8
     pop r12
+    pop rbx
+    ret
+
+; s3_setting(name, len, dest) -> rax = 1 when it has a value
+s3_setting:
+    push rbx
+    mov rbx, rdx
+    call env_setting
+    test rax, rax
+    jz .none
+    test rdx, rdx
+    jz .none
+    mov rdi, rax
+    mov rsi, rdx
+    call keep
+    mov [rbx], rax
+    mov [rbx + 8], rdx
+    mov eax, 1
+    jmp .out
+.none:
+    mov qword [rbx + 8], 0
+    xor eax, eax
+.out:
+    pop rbx
+    ret
+
+; s3_settings() -> 1 | 0 when a required one is missing. The datasource is
+; configured by the environment only, as upstream's.
+s3_settings:
+    push rbx
+%macro S3 2
+    lea rdi, [%1]
+    mov esi, %1_len
+    lea rdx, [%2]
+    call s3_setting
+%endmacro
+    S3 n_access, s3_access
+    mov ebx, eax
+    S3 n_secret_key, s3_secret
+    and ebx, eax
+    S3 n_region, s3_region
+    and ebx, eax
+    S3 n_bucket, s3_bucket
+    and ebx, eax
+    S3 n_endpoint, s3_endpoint
+    S3 n_subdir, s3_subdir
+    lea rdi, [n_path_style]
+    mov esi, n_path_style_len
+    call env_setting
+    test rax, rax
+    jz .done
+    mov rdi, rax
+    mov rsi, rdx
+    lea rdx, [t_true]
+    mov ecx, t_true_len
+    call mem_eq
+    mov [s3_path_style], rax
+.done:
+    mov eax, ebx
     pop rbx
     ret
 
@@ -992,13 +1061,26 @@ FUNC runtime_load
     call env_setting
     test rax, rax
     jz .directory
+    mov rbx, rax
+    mov r12, rdx
     mov rdi, rax
     mov rsi, rdx
     lea rdx, [n_local]
     mov ecx, n_local_len
     call mem_eq
     test eax, eax
+    jnz .directory
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [n_s3]
+    mov ecx, n_s3_len
+    call mem_eq
+    test eax, eax
     jz .bad_type
+    call s3_settings
+    test eax, eax
+    jz .bad_s3
+    mov qword [ds_s3], 1
 .directory:
     lea rdi, [n_directory]
     mov esi, n_directory_len
@@ -1061,6 +1143,10 @@ FUNC runtime_load
 .bad_secret:
     lea rsi, [msg_secret]
     mov edx, msg_secret_len
+    jmp .report
+.bad_s3:
+    lea rsi, [msg_s3_settings]
+    mov edx, msg_s3_settings_len
     jmp .report
 .bad_type:
     lea rsi, [msg_s3]

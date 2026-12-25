@@ -12,7 +12,7 @@
 
 extern auth_require, user, reply_json, api_error, api_error_msg, api_internal
 extern query_get, storable, sb_new, sb_put, sb_put_u64, sb_putc, ralloc, mem_eq, mem_copy
-extern db_exec, db_text, db_q, db_params, data_path, make_cuid, fmt_u64, time_now_ms
+extern db_exec, db_text, db_q, db_params, stored_path, make_cuid, fmt_u64, time_now_ms
 extern zip_new, zip_add, zip_reply, zip_save, export_disposition
 extern response, st_temp_dir
 
@@ -108,7 +108,7 @@ add_row:
     mov r13, r8
     mov rdi, rsi
     mov rsi, rdx
-    call data_path
+    call stored_path
     mov rdi, rbx
     mov rsi, rax
     mov rdx, r12

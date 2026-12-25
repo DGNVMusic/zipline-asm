@@ -7,16 +7,22 @@ version check, webhooks, OAuth and S3. Needs Docker for PostgreSQL.
 import base64
 import datetime
 import hashlib
+import io
 import json
 import os
+import socket
+import subprocess
 import sys
 import time
+import types
 import unittest
 import urllib.parse
+import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_app import App, Postgres  # noqa: E402  (takes the binary from argv)
-from harness import Mock  # noqa: E402
+from test_app import BINARY, App, Postgres  # noqa: E402  (takes the binary from argv)
+import test_app  # noqa: E402
+from harness import Mock, docker  # noqa: E402
 
 
 def setUpModule():
@@ -650,6 +656,244 @@ class OAuth(Remote):
         self.assertEqual(self.sign_in(app, "google", session=nelly, link=True).status, 302)
         response = unlink(nelly, "DISCORD")
         self.assertEqual([p["provider"] for p in response.json], ["GOOGLE"])
+
+
+class Bucket:
+    """versitygw with the posix backend: a bucket is a directory, an object a file."""
+
+    IMAGE = os.environ.get("ZIPLINE_TEST_S3", "versity/versitygw:v1.12.0")
+    ACCESS, SECRET = "testaccess", "testsecret/with+odd=chars"
+    NAME = "zipline-test"
+
+    def __init__(self):
+        self.container = f"zipline-asm-s3-{os.getpid()}"
+        docker("run", "-d", "--rm", "--name", self.container, "-p", "127.0.0.1::7070", "-v", "/data",
+               "-e", f"ROOT_ACCESS_KEY={self.ACCESS}", "-e", f"ROOT_SECRET_KEY={self.SECRET}",
+               "-e", "VGW_BACKEND=posix", "-e", "VGW_BACKEND_ARG=/data", self.IMAGE)
+        port = int(docker("port", self.container, "7070").stdout.split(":")[-1])
+        self.endpoint = f"http://127.0.0.1:{port}"
+        docker("exec", self.container, "mkdir", "-p", f"/data/{self.NAME}")
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                socket.create_connection(("127.0.0.1", port), 1).close()
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.1)
+
+    def close(self):
+        docker("rm", "-f", self.container, check=False)
+
+    def shell(self, command, **kwargs):
+        return docker("exec", "-i", self.container, "sh", "-c", command, **kwargs).stdout
+
+    def objects(self):
+        """{key: size}"""
+        listing = self.shell(f"cd /data/{self.NAME} && find . -type f -exec stat -c '%s %n' {{}} +")
+        found = {}
+        for line in listing.splitlines():
+            size, path = line.split(" ", 1)
+            if not path.startswith("./.sgwtmp/"):
+                found[path[2:]] = int(size)
+        return found
+
+    def env(self, **extra):
+        return {
+            "DATASOURCE_TYPE": "s3",
+            "DATASOURCE_S3_ACCESS_KEY_ID": self.ACCESS,
+            "DATASOURCE_S3_SECRET_ACCESS_KEY": self.SECRET,
+            "DATASOURCE_S3_REGION": "us-east-1",
+            "DATASOURCE_S3_BUCKET": self.NAME,
+            "DATASOURCE_S3_ENDPOINT": self.endpoint,
+            "DATASOURCE_S3_FORCE_PATH_STYLE": "true",
+            **extra,
+        }
+
+
+class S3(Remote):
+    @classmethod
+    def setUpClass(cls):
+        cls.bucket = Bucket()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.bucket.close()
+
+    def setUp(self):
+        self.bucket.shell(f"rm -rf /data/{self.bucket.NAME} && mkdir /data/{self.bucket.NAME}")
+
+    def s3_app(self, workers=1, **env):
+        return self.app(workers=workers, **self.bucket.env(**env))
+
+    def settled(self, app, keep=()):
+        """the copies fetched for a request are gone once it has been answered"""
+        deadline = time.monotonic() + 5
+        while sorted(os.listdir(app.temp)) != sorted(keep) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(sorted(os.listdir(app.temp)), sorted(keep))
+
+    def clean_log(self, app, expected=None):
+        text = app.output()
+        errors = [line for line in text.splitlines() if " ERROR " in line and not (expected and expected in line)]
+        self.assertEqual(errors, [])
+        self.assertNotIn("worker exited", text)
+        self.assertNotIn("multipart upload failed", text)
+
+    def test_store_serve_rename_delete(self):
+        app = self.s3_app(DATASOURCE_S3_SUBDIRECTORY="files/here")
+        self.assertEqual(self.bucket.objects(), {}, "the access test leaves nothing")
+        data = os.urandom(100_000)
+        [file] = app.uploaded(("a.bin", "application/octet-stream", data))
+        name = file["name"]
+        self.assertEqual(self.bucket.objects(), {f"files/here/{name}": len(data)})
+        self.assertFalse(os.path.exists(app.uploads), "nothing goes to the local directory")
+        self.settled(app)
+
+        response = app.get(f"/raw/{name}")
+        self.assertEqual((response.status, response.body), (200, data))
+        self.assertEqual(response.headers["content-length"], str(len(data)))
+        for header, first, last in (("bytes=0-0", 0, 0), ("bytes=500-1499", 500, 1499),
+                                    ("bytes=99000-", 99000, 99999), ("bytes=-10", 99990, 99999)):
+            response = app.get(f"/raw/{name}", headers={"range": header})
+            self.assertEqual((response.status, response.body), (206, data[first:last + 1]), header)
+            self.assertEqual(response.headers["content-range"], f"bytes {first}-{last}/{len(data)}")
+        response = app.get(f"/raw/{name}", headers={"range": "bytes=100000-"})
+        self.assertEqual((response.status, response.headers["content-range"]), (416, f"bytes */{len(data)}"))
+        response = app.request("HEAD", f"/raw/{name}")
+        self.assertEqual((response.status, response.headers["content-length"], response.body),
+                         (200, str(len(data)), b""))
+        self.settled(app)
+
+        identifier = app.sql('SELECT "id" FROM "File"')
+        [other] = app.uploaded(("b.bin", "application/octet-stream", b"other"))
+        response = app.request("PATCH", f"/api/user/files/{identifier}", auth=True,
+                               json_body={"name": other["name"]})
+        self.assertGreaterEqual(response.status, 400, response)
+        response = app.request("PATCH", f"/api/user/files/{identifier}", auth=True,
+                               json_body={"name": "renamed file+1.bin"})
+        self.assertEqual(response.status, 200, response)
+        self.assertEqual(self.bucket.objects(), {"files/here/renamed file+1.bin": len(data),
+                                                 f"files/here/{other['name']}": 5})
+        response = app.get("/raw/renamed%20file%2B1.bin")
+        self.assertEqual((response.status, response.body), (200, data))
+        self.assertEqual(app.get(f"/raw/{name}").status, 404)
+
+        status = app.get("/api/server/status", auth=True)
+        self.assertEqual(status.json, {"datasource": "s3", "storage": {
+            "used": len(data) + 5, "total": None, "available": None,
+            "path": f"{self.bucket.NAME}/files/here"}})
+
+        response = app.request("DELETE", f"/api/user/files/{identifier}", auth=True)
+        self.assertEqual(response.status, 200, response)
+        self.assertEqual(self.bucket.objects(), {f"files/here/{other['name']}": 5})
+        self.settled(app)
+        self.clean_log(app)
+
+    def test_large_and_chunked_files(self):
+        app = self.s3_app()
+        data = os.urandom(27 << 20)         # more than one request's worth: parts
+        [file] = app.uploaded(("big.bin", "application/octet-stream", data))
+        self.assertEqual(self.bucket.objects(), {file["name"]: len(data)})
+        response = app.get(f"/raw/{file['name']}")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(hashlib.sha256(response.body).digest(), hashlib.sha256(data).digest())
+        first = (25 << 20) - 3
+        response = app.get(f"/raw/{file['name']}", headers={"range": f"bytes={first}-{first + 5}"})
+        self.assertEqual((response.status, response.body), (206, data[first:first + 6]))
+
+        piece = test_app.ChunkedUploads.piece
+        holder = types.SimpleNamespace(app=app)
+        data = os.urandom(70000)
+        response = piece(holder, 0, data[:30000], len(data))
+        self.assertEqual(response.status, 200, response)
+        response = piece(holder, 30000, data[30000:], len(data), response.json["partialToken"])
+        self.assertEqual(response.status, 200, response)
+        name = response.json["files"][0]["name"]
+        self.assertEqual(app.get(f"/raw/{name}").body, data)
+        self.assertEqual(self.bucket.objects()[name], len(data))
+        self.settled(app)
+        self.clean_log(app)
+
+    def test_view_limits_and_expiry_delete_the_object(self):
+        app = self.s3_app(TASKS_DELETE_INTERVAL="1s")
+        [once] = app.uploaded(("a.txt", "text/plain", b"once"), headers={"x-zipline-max-views": "1"})
+        self.assertEqual(app.get(f"/raw/{once['name']}").body, b"once")
+        self.assertEqual(app.get(f"/raw/{once['name']}").status, 404)
+        [brief] = app.uploaded(("b.txt", "text/plain", b"brief"), headers={"x-zipline-deletes-at": "date=2099-01-01"})
+        self.assertIn(brief["name"], self.bucket.objects())
+        app.sql("""UPDATE "File" SET "deletesAt" = now() - interval '1 minute' """)
+        deadline = time.monotonic() + 15
+        while self.bucket.objects() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertEqual(self.bucket.objects(), {})
+        self.clean_log(app)
+
+    def test_archives(self):
+        app = self.s3_app()
+        cookie = app.login()
+        folder = app.post("/api/user/folders", json_body={"name": "top"}, cookie=cookie).json["id"]
+        sent = {}
+        for number in range(5):
+            data = os.urandom(20000 + number)
+            [file] = app.uploaded((f"{number}.bin", "application/octet-stream", data),
+                                  headers={"x-zipline-folder": folder})
+            sent[file["name"]] = data
+        lost = sorted(sent)[0]
+        self.bucket.shell(f"rm '/data/{self.bucket.NAME}/{lost}'")
+        del sent[lost]
+
+        def archive(path):
+            response = app.get(path, cookie=cookie)
+            self.assertEqual(response.status, 200, response)
+            with zipfile.ZipFile(io.BytesIO(response.body)) as z:
+                self.assertIsNone(z.testzip())
+                return {name.split("/")[-1]: z.read(name) for name in z.namelist()}
+
+        self.assertEqual(archive(f"/api/user/folders/{folder}/export"), sent)
+        self.settled(app)
+        # an export of everything does not leave a file out
+        self.assertEqual(app.post("/api/user/export", cookie=cookie).status, 500)
+        app.sql(f'DELETE FROM "File" WHERE "name" = \'{lost}\'')
+        self.assertEqual(app.post("/api/user/export", cookie=cookie).status, 200)
+        [row] = app.get("/api/user/export", cookie=cookie).json
+        self.assertEqual(row["completed"], True)
+        self.assertEqual(archive("/api/user/export?id=" + row["id"]), sent)
+        self.settled(app, keep=[row["path"]])
+        self.clean_log(app, expected='code="NoSuchKey"')
+
+    def test_orphaned_thumbnails_are_removed(self):
+        app = self.s3_app(TASKS_CLEAN_THUMBNAILS_INTERVAL="1s", DATASOURCE_S3_SUBDIRECTORY="sub")
+        self.bucket.shell(f"mkdir /data/{self.bucket.NAME}/sub && cd /data/{self.bucket.NAME}/sub && "
+                          "echo x > .thumbnail.orphan.jpg && echo y > keep.bin")
+        deadline = time.monotonic() + 15
+        while "sub/.thumbnail.orphan.jpg" in self.bucket.objects() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertEqual(self.bucket.objects(), {"sub/keep.bin": 2})
+        self.clean_log(app)
+
+    def test_import_dir(self):
+        app = self.s3_app()
+        source = os.path.join(app.directory.name, "incoming")
+        os.mkdir(source)
+        with open(os.path.join(source, "one.txt"), "wb") as f:
+            f.write(b"first")
+        with open(os.path.join(source, "two words.bin"), "wb") as f:
+            f.write(b"second!")
+        env = {**self.bucket.env(), "CORE_SECRET": test_app.SECRET, "DATABASE_URL": Postgres.url(app.database),
+               "CORE_TEMP_DIRECTORY": app.temp}
+        result = subprocess.run([BINARY, "ctl", "import-dir", source], env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.bucket.objects(), {"one.txt": 5, "two words.bin": 7})
+        response = app.get("/raw/one.txt")
+        self.assertEqual((response.status, response.body), (200, b"first"))
+        self.assertTrue(response.headers["content-type"].startswith("text/plain"), response)
+
+    def test_a_bucket_that_cannot_be_used_stops_the_start(self):
+        for wrong in ({"DATASOURCE_S3_SECRET_ACCESS_KEY": "wrong"}, {"DATASOURCE_S3_BUCKET": "no-such-bucket"}):
+            with self.assertRaisesRegex(AssertionError, "error while testing access"):
+                App(workers=1, **self.bucket.env(**wrong))
 
 
 

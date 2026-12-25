@@ -31,6 +31,7 @@ extern utf8_valid, st_chunks_enabled, client_address
 extern partial_hash, partial_claim, partial_begin, partial_claimed, partial_length, partial_chunks
 extern partial_path, partial_advance, partial_wait, partial_end, partial_reserved
 extern hook_upload, hook_flush, sb_init
+extern ds_s3, ds_put, ds_path
 
 %define FILES_CAP   1000        ; per request
 %define NAME_BYTES  255
@@ -58,6 +59,7 @@ endstruc
 
 section .rodata
 LSTR log_name, "upload"
+no_path:    db 0
 LSTR msg_uploaded, "file uploaded"
 LSTR msg_compress, "image compression is not implemented yet, using the original"
 LSTR msg_orphan, "could not remove the record of a file that was not stored"
@@ -1109,6 +1111,19 @@ temp_path:
     pop rbx
     ret
 
+; stored_path(name, len) -> a path to read a stored file at: the file itself, or
+; a copy fetched from the bucket. "" when there is none.
+FUNC stored_path
+    cmp qword [ds_s3], 0
+    je data_path
+    sub rsp, 8
+    call ds_path
+    lea rcx, [no_path]
+    test rax, rax
+    cmovz rax, rcx
+    add rsp, 8
+    ret
+
 ; data_path(name, len) -> rax = C path of a stored file
 FUNC data_path
     push rbx
@@ -1986,6 +2001,8 @@ name_in_use:
     jnz .out
     cmp qword [db_q + PGQ.nrows], 0
     jne .yes
+    cmp qword [ds_s3], 0            ; a bucket has only what has a record
+    jne .free
     mov rdi, rbx
     mov rsi, r12
     call data_path
@@ -1998,6 +2015,7 @@ name_in_use:
     add rsp, 160
     test rax, rax
     jz .yes
+.free:
     xor eax, eax
     jmp .out
 .yes:
@@ -2484,6 +2502,18 @@ store_files:
     cmp rbx, [file_count]
     jae .ok
     FILE_AT r12, rbx
+    cmp qword [ds_s3], 0
+    je .local
+    mov rdi, [r12 + FILE.tmp]
+    mov rsi, [r12 + FILE.name]
+    mov rdx, [r12 + FILE.name + 8]
+    mov rcx, [r12 + FILE.mime]
+    mov r8, [r12 + FILE.mime + 8]
+    call ds_put
+    test rax, rax
+    jnz .store_failed
+    jmp .moved
+.local:
     mov rdi, [r12 + FILE.name]
     mov rsi, [r12 + FILE.name + 8]
     call data_path

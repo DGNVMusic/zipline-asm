@@ -16,6 +16,7 @@ extern sb_put, sb_put_u64, pct_encode, trim
 extern mem_eq, mem_eq_nocase, mem_copy, parse_u64, time_now_ms, time_mono_ms
 extern secret_encrypt, secret_decrypt, password_verify
 extern sanitize_filename, data_path
+extern ds_s3, ds_size, ds_open_range, ds_delete
 extern db_exec, db_q, db_params
 extern log_begin, log_msg, log_kv, log_end
 extern st_secret, st_extensionless, st_delete_max_views
@@ -71,6 +72,7 @@ LSTR k_id, "id"
 LSTR k_expiry, "expiry"
 LSTR type_file, "file"
 LSTR p_view, "/view/"
+dev_null:       db "/dev/null", 0
 
 SQL sql_file, FILE_SELECT, `WHERE f."name" = $1 LIMIT 1`
 SQL sql_file_like, FILE_SELECT, `WHERE f."name" LIKE $1 ORDER BY f."createdAt" DESC LIMIT 1`
@@ -466,6 +468,13 @@ delete_file:
     jne .out
     mov rax, rbx
     CELL rdi, rsi, F_NAME
+    cmp qword [ds_s3], 0
+    je .local
+    call ds_delete
+    test rax, rax
+    jz .out
+    jmp .failed
+.local:
     call data_path
     mov rsi, rax
     mov edi, AT_FDCWD
@@ -715,6 +724,16 @@ FUNC raw_serve
 .open:
     mov rax, rbx
     CELL rdi, rsi, F_NAME
+    cmp qword [ds_s3], 0
+    je .open_file
+    call ds_size
+    cmp rax, -ENOENT
+    je .missing
+    test rax, rax
+    js .internal
+    mov r14, rax
+    jmp .sized
+.open_file:
     call data_path
     mov rsi, rax
     mov edi, AT_FDCWD
@@ -736,6 +755,7 @@ FUNC raw_serve
     jne .missing
     mov r14, [rsp + SERVE.stat + ST_BYTES]
 
+.sized:
     mov qword [rsp + SERVE.ranged], 0
     lea rdi, [h_range]
     mov esi, h_range_len
@@ -895,6 +915,36 @@ FUNC raw_serve
     call res_header
 
 .body:
+    cmp qword [ds_s3], 0
+    je .opened
+    ; only now is the object fetched: the wanted bytes, into a descriptor of
+    ; their own (a HEAD request needs no bytes, only a descriptor)
+    cmp qword [response + RES.head_only], 0
+    je .fetch
+    mov edi, AT_FDCWD
+    lea rsi, [dev_null]
+    mov edx, O_RDONLY | O_CLOEXEC
+    xor r10d, r10d
+    SYSCALL SYS_openat
+    jmp .fetched
+.fetch:
+    mov rax, rbx
+    CELL rdi, rsi, F_NAME
+    xor edx, edx                    ; count 0: all of it
+    xor ecx, ecx
+    cmp qword [rsp + SERVE.ranged], 0
+    je .whole
+    mov rdx, [rsp + SERVE.first]
+    mov rcx, [rsp + SERVE.last]
+    sub rcx, rdx
+    inc rcx
+.whole:
+    call ds_open_range
+.fetched:
+    test rax, rax
+    js .internal
+    mov [response + RES.file_fd], rax
+.opened:
     cmp qword [rsp + SERVE.ranged], 0
     jne .partial
     mov qword [response + RES.file_off], 0
@@ -908,6 +958,10 @@ FUNC raw_serve
     inc rcx
     mov [response + RES.file_len], rcx
     mov qword [response + RES.status], 206
+    cmp qword [ds_s3], 0
+    je .offset_kept
+    mov qword [response + RES.file_off], 0
+.offset_kept:
     mov edi, 96
     call sb_new
     mov r15, rax

@@ -12,6 +12,7 @@ extern reply_json, reply_json_db, read_json, json_get, json_write, json_escape
 extern query_get, ralloc, sb_new, sb_put, sb_putc, sb_put_u64
 extern mem_eq, mem_eq_nocase, mem_copy, parse_u64, trim, pct_encode, fmt_u64
 extern sanitize_filename, stem_len, normalize_mime, disabled_type, data_path
+extern ds_s3, ds_rename, ds_delete
 extern password_hash, raw_serve, serve_owner
 extern db_exec, db_text, db_script, db_q, db_params
 extern log_begin, log_msg, log_kv, log_end
@@ -1226,6 +1227,8 @@ enforce_type:
 
 ; rename_stored(from, from_len, to, to_len) -> 0 | -errno, never overwriting
 rename_stored:
+    cmp qword [ds_s3], 0            ; the same arguments and result
+    jne ds_rename
     push rbx
     push r12
     push r13
@@ -1613,6 +1616,8 @@ FUNC api_file_patch
 ; unlink_stored(name, len)
 global unlink_stored
 unlink_stored:
+    cmp qword [ds_s3], 0
+    jne ds_delete
     sub rsp, 8
     call data_path
     mov rsi, rax

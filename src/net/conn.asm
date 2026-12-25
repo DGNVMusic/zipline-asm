@@ -6,6 +6,7 @@
 
 extern http_parse, http_send, route, mem_copy, arena_reset, time_mono_ms
 extern response, res_reset, send_all, mem_eq_nocase
+extern ds_reset
 
 %define IDLE_SECONDS      5         ; also bounds each read of a request
 %define SEND_SECONDS      30
@@ -370,6 +371,7 @@ FUNC conn_serve
     call http_send
     test rax, rax
     js .out
+    call ds_reset
     cmp qword [response + RES.close], 0
     jne .linger
 

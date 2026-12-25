@@ -12,7 +12,7 @@ extern http_header, read_json, json_get, api_error, api_internal
 extern reply_json, res_header, ralloc, sb_new, sb_put, sb_putc, mem_copy, utf8_valid
 extern db_exec, db_text, db_q, db_params
 extern password_verify, access_ok, access_token_for, fmt_u64
-extern auth_require, get_cookie, query_get, response, pct_encode, sanitize_filename, data_path
+extern auth_require, get_cookie, query_get, response, pct_encode, sanitize_filename, stored_path
 extern zip_new, zip_add, zip_has, zip_count, zip_reply, mem_eq_nocase
 extern st_return_https, st_features_file_requests, user
 
@@ -766,7 +766,7 @@ send_export:
 .named:
     mov rdi, r14
     mov rsi, r15
-    call data_path
+    call stored_path
     push rax                        ; the path
     push rax
     mov rdi, [r12 + ROW_CELLS + 2 * CELL_SIZE]      ; the original name, if usable

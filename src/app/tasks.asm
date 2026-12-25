@@ -9,6 +9,7 @@
 %include "endpoint.inc"
 
 extern partial_sweep
+extern ds_s3, ds_delete, ds_size, ds_list
 extern endpoint_run, data_path, ralloc, sb_new, sb_put, sb_put_u64
 extern arena_init, arena_reset, db_arena_ready, db_exec, db_q, db_params
 extern settings_sync, time_mono_ms, parse_duration, make_cuid, mem_eq
@@ -195,6 +196,11 @@ remove_stored:
     mov rsi, [rbx + ROW_CELLS + 8]
     test rdi, rdi
     jz .skip
+    cmp qword [ds_s3], 0
+    je .local
+    call ds_delete
+    jmp .skip
+.local:
     call data_path
     mov rsi, rax
     mov edi, AT_FDCWD
@@ -276,6 +282,8 @@ record_metrics:
 
 ; stored_size(name, len) -> rax = the file's size, or -errno
 stored_size:
+    cmp qword [ds_s3], 0
+    jne ds_size
     sub rsp, 8
     call data_path
     mov rsi, rax
@@ -385,11 +393,17 @@ orphan_file:
     jne .out
     mov rdi, rbx
     mov rsi, r12
+    cmp qword [ds_s3], 0
+    je .local
+    call ds_delete
+    jmp .counted
+.local:
     call data_path
     mov rsi, rax
     mov edi, AT_FDCWD
     xor edx, edx
     SYSCALL SYS_unlinkat
+.counted:
     inc qword [r13]
 .out:
     pop r13
@@ -402,10 +416,21 @@ clean_thumbnails:
     push r12
     sub rsp, 24
     mov qword [rsp], 0
+    cmp qword [ds_s3], 0
+    je .directory
+    lea rdi, [thumb_prefix]
+    mov esi, thumb_prefix_len
+    lea rdx, [orphan_file]
+    mov rcx, rsp
+    xor r8d, r8d
+    call ds_list
+    jmp .listed
+.directory:
     mov rdi, [st_datasource_dir]
     lea rsi, [orphan_file]
     mov rdx, rsp
     call dir_each
+.listed:
     ; rows whose file is gone
     DBCALL db_exec, sql_thumbnails, 0
     test rax, rax
@@ -419,6 +444,13 @@ clean_thumbnails:
     call stored_size
     test rax, rax
     jg .next
+    cmp qword [ds_s3], 0            ; a bucket that cannot be asked has
+    je .gone                        ; not lost the file
+    cmp rax, -ENOENT
+    je .gone
+    test rax, rax
+    js .next
+.gone:
     DBP 0, [rbx + ROW_CELLS], [rbx + ROW_CELLS + 8]
     DBCALL db_exec, sql_drop_thumbnail, 1
     inc qword [rsp]

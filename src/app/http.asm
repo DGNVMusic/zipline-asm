@@ -213,12 +213,14 @@ FUNC sb_new
     ret
 
 ; http_reset(): forget the last request's overrides
+extern ds_reset
+
 FUNC http_reset
     mov qword [status_override], 0
     mov qword [error_extra], 0
     mov qword [body_override], 0
     mov qword [override_count], 0
-    ret
+    jmp ds_reset                    ; copies the last request fetched from S3
 
 ; http_override(name, name_len, value, value_len): a header the handlers will
 ; see. The strings must live as long as the request.

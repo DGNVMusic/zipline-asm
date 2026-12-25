@@ -28,6 +28,7 @@ extern st_oauth_oidc_client_id, st_oauth_oidc_client_secret, st_oauth_oidc_autho
 extern st_oauth_oidc_token_url, st_oauth_oidc_userinfo_url
 extern st_mfa_totp_enabled, st_mfa_passkeys_enabled, st_mfa_passkeys_rp_id, st_mfa_passkeys_origin
 extern st_datasource_dir
+extern ds_s3, ds_total, s3_bucket, s3_subdir
 
 %define OUT_MAX (1 << 20)
 
@@ -548,7 +549,8 @@ FUNC api_themes
     pop rbx
     ret
 
-; GET /api/server/status: the space on the datasource's filesystem
+; GET /api/server/status: the space on the datasource's filesystem, or what the
+; bucket holds
 FUNC api_server_status
     push rbx
     push r12
@@ -559,6 +561,8 @@ FUNC api_server_status
     jz .out
     cmp qword [user + USER.role], ROLE_ADMIN
     jb .forbidden
+    cmp qword [ds_s3], 0
+    jne .bucket
     mov rdi, [st_datasource_dir]
     mov rsi, rsp
     SYSCALL SYS_statfs
@@ -589,11 +593,48 @@ FUNC api_server_status
     call datasource_path
     mov rdi, rbx
     SBL "}}"
+.reply:
     mov edi, 200
     mov rsi, [rbx + SB.ptr]
     mov rdx, [rbx + SB.len]
     call reply_json
     jmp .out
+.bucket:
+    call ds_total
+    test rax, rax
+    js .internal
+    mov r12, rax
+    mov edi, 4096                   ; "<bucket>[/<subdirectory>]"
+    call sb_new
+    mov r13, rax
+    mov rdi, rax
+    SBM [s3_bucket], [s3_bucket + 8]
+    cmp qword [s3_subdir + 8], 0
+    je .named
+    SBL "/"
+    mov rsi, [s3_subdir]
+    mov rdx, [s3_subdir + 8]
+    cmp byte [rsi + rdx - 1], '/'
+    jne .subdirectory
+    dec rdx
+.subdirectory:
+    call sb_put
+.named:
+    mov edi, 8192
+    call sb_new
+    mov rbx, rax
+    mov rdi, rax
+    SBL `{"datasource":"s3","storage":{"used":`
+    mov rsi, r12
+    call sb_put_u64
+    mov rdi, rbx
+    SBL `,"total":null,"available":null,"path":`
+    mov rsi, [r13 + SB.ptr]
+    mov rdx, [r13 + SB.len]
+    call quoted
+    mov rdi, rbx
+    SBL "}}"
+    jmp .reply
 .forbidden:
     mov edi, 3000
     call api_error

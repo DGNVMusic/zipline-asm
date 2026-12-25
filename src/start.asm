@@ -7,6 +7,7 @@ extern env_init, env_setting, log_init, config_load, server_run
 extern db_settings, db_migrate, cfg_db, runtime_load, naming_init, files_init
 extern shared_init, on_reload
 extern st_assume_mimetypes, st_datasource_dir, st_temp_dir, i18n_init, theme_init, tasks_register, ratelimit_init
+extern ds_s3, ds_check
 extern log_begin, log_msg, log_kv, log_end
 
 section .rodata
@@ -237,14 +238,24 @@ _start:
     call runtime_load
     test rax, rax
     js .failed
+    cmp qword [ds_s3], 0
+    jne .temporary
     lea rdi, [st_datasource_dir]
     call ensure_dir
     test rax, rax
     js .failed
+.temporary:
     lea rdi, [st_temp_dir]
     call ensure_dir
     test rax, rax
     js .failed
+    ; as upstream, a bucket that cannot be used stops the server at once
+    cmp qword [ds_s3], 0
+    je .storage
+    call ds_check
+    test rax, rax
+    jnz .failed
+.storage:
     call naming_init
     call files_init
     test rax, rax

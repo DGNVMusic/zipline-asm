@@ -11,6 +11,7 @@ extern write_all, cstr_len, mem_eq, mem_copy, pct_encode, env_setting
 extern sb_init, sb_put, sb_putc, sb_put_u64, json_escape, json_parse, json_write
 extern db_exec, db_text, db_script, db_q, db_params, db_arena_ready
 extern arena_init, arena_reset, password_hash, mime_guess
+extern ds_s3, ds_size, ds_put
 extern dir_each, data_path, bytes_text, time_mono_ms, make_cuid
 extern st_secret, st_temp_dir, st_datasource_dir, st_default_avatar, st_website_tos
 extern st_files_route, st_urls_route, st_extensionless, st_tampered
@@ -372,7 +373,7 @@ SQL sql_dir_insert, `WITH taken AS (SELECT 1 FROM zdir d WHERE $3::boolean AND (
     `SELECT d.id, now(), d.name, d.type, d.size, $1, $2 FROM zdir d WHERE NOT EXISTS (SELECT 1 FROM taken) `, \
     `RETURNING 1) SELECT (SELECT count(*) FROM taken), (SELECT count(*) FROM ins)`
 SQL sql_dir_totals, `SELECT count(*), COALESCE(sum(size), 0) FROM zdir`
-SQL sql_dir_next, `SELECT name, size FROM zdir WHERE name > $1 ORDER BY name LIMIT 1`
+SQL sql_dir_next, `SELECT name, size, type FROM zdir WHERE name > $1 ORDER BY name LIMIT 1`
 SQL sql_dir_undo, `DELETE FROM "File" WHERE "id" IN (SELECT id FROM zdir WHERE name >= $1)`
 
 section .data
@@ -1517,7 +1518,8 @@ add_entry:
     call parse_u64
 %endmacro
 
-; copy_in(from, name, len) -> 0 | -errno: into the datasource, never replacing
+; copy_in(from, name, len, type, type_len) -> 0 | -errno: into the datasource,
+; never replacing
 copy_in:
     push rbx
     push r12
@@ -1528,7 +1530,29 @@ copy_in:
     mov r12, rsi
     mov r13, rdx
     lea rdi, [work_arena]
+    mov rbx, rcx
+    mov r15, r8
     call arena_reset
+    cmp qword [ds_s3], 0
+    je .local
+    mov rdi, r12
+    mov rsi, r13
+    call ds_size
+    test rax, rax
+    jns .taken
+    cmp rax, -ENOENT
+    jne .out
+    mov rdi, r14
+    mov rsi, r12
+    mov rdx, r13
+    mov rcx, rbx
+    mov r8, r15
+    call ds_put
+    jmp .out
+.taken:
+    mov rax, -EEXIST
+    jmp .out
+.local:
     mov rdi, r12
     mov rsi, r13
     call data_path
@@ -1631,6 +1655,9 @@ upload_all:
     mov rsi, [last_len]
     call source_path
     mov rdi, rax
+    CELL r12, 2                     ; its type, for a bucket
+    mov rcx, rax
+    mov r8, rdx
     lea rsi, [last]
     mov rdx, [last_len]
     call copy_in

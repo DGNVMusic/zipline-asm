@@ -187,8 +187,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # shellcheck disable=SC2016  # the backticks are Markdown
+          notes='**Install ffmpeg before you pull the image or unpack the binary. Neither includes it.**
+
+          - Docker image: a *fully static* ffmpeg on the host, mounted into the container. The package of a distribution does not work there.
+          - Binary: the package of your distribution is fine, such as `sudo apt-get install ffmpeg`.
+
+          See "Docker image" and "System requirements" in the README. Without ffmpeg, video thumbnails do not work.'
           gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.tar.gz.sha256 \
-              --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+              --repo "$GITHUB_REPOSITORY" --verify-tag --notes "$notes" --generate-notes --title "$GITHUB_REF_NAME"
 
   # The FROM scratch image of the Dockerfile, booted and used.
   docker:
@@ -220,8 +227,19 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # The image has no ffmpeg. This is what README.md, "Docker image", has users do.
+      - name: Fetch a static ffmpeg to mount into it
+        run: |
+          f=ffmpeg-7.0.2-amd64-static.tar.xz
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$f" "https://johnvansickle.com/ffmpeg/releases/$f" ||
+              curl -fsSL --retry 3 -o "$RUNNER_TEMP/$f" "https://johnvansickle.com/ffmpeg/old-releases/$f"
+          echo "abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" --strip-components=1 ffmpeg-7.0.2-amd64-static/ffmpeg
+
       # On the service's network, so that the server has to look its host up.
       - name: Boot and use the image
+        env:
+          FFMPEG: ${{ runner.temp }}/ffmpeg
         run: |
           bash .github/scripts/docker-smoke.sh zipline-asm:ci \
               postgresql://postgres:zipline@postgres:5432/zipline \
@@ -262,12 +280,20 @@ jobs:
       - name: Choose the tags
         id: meta
         uses: docker/metadata-action@v6
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
+          # shown on the package's page
+          DESCRIPTION: >-
+            INSTALL A STATIC FFMPEG ON THE HOST BEFORE PULLING: the image has
+            none. See "Docker image" in the README.
         with:
           images: ghcr.io/${{ github.repository }}
           flavor: latest=false
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=match,pattern=v(.*),group=1
+          labels: org.opencontainers.image.description=${{ env.DESCRIPTION }}
+          annotations: org.opencontainers.image.description=${{ env.DESCRIPTION }}
 
       - name: Build and push
         uses: docker/build-push-action@v7
@@ -277,4 +303,5 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
           cache-from: type=gha

@@ -1277,6 +1277,10 @@ FUNC tiff_encode
     push r15
     sub rsp, 40
     mov rbp, rdi                    ; how
+    cmp rbp, 3
+    jbe .known
+    xor ebp, ebp                    ; anything else is Deflate
+.known:
     ; [rsp] link to patch, [rsp + 8] strip start, [rsp + 16] strip length,
     ; [rsp + 24] the depths' offset, [rsp + 32] the profile's
     mov edi, 0x002a4949

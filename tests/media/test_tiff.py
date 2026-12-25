@@ -158,7 +158,7 @@ class Encoding(CodecTest):
             image = picture(mode, size=(300, 140))
             source = self.path("source.tif")
             image.save(source)
-            for how in (0, 1, 2, 3):
+            for how in (0, 1, 2, 3, 4, 75, 100):     # past 3 is Deflate
                 target = self.convert(source, "out.tif", how)
                 if shutil.which("tiffinfo"):
                     result = run("tiffinfo", "-D", target)

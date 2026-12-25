@@ -420,6 +420,10 @@ FUNC image_compress
     mov rdx, [source_len]
     mov ecx, r13d
     mov r8d, r14d
+    cmp r13d, FMT_TIFF              ; lossless here: a quality means nothing,
+    jne .quality                    ; and the encoder's argument is a method
+    xor r8d, r8d
+.quality:
     call media_run
     mov r14d, eax
     mov rdi, r12

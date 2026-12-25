@@ -15,4 +15,6 @@ struc FETCH
     .out_len     resq 1         ; set by the call
     .timeout     resq 1         ; seconds, for connecting and for each read
     .redirects   resq 1         ; how many to follow
+    .type_len    resq 1         ; set by the call: the Content-Type of the answer
+    .type        resb 120       ; (cut off when longer)
 endstruc

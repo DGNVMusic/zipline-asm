@@ -14,7 +14,7 @@ extern auth_require, user, user_json, session_start, session_clear, session_id
 extern client_valid, get_cookie
 extern password_hash, password_verify, token_create, token_encrypt
 extern hmac, sha1_desc, time_now, mem_eq
-extern st_secret
+extern st_secret, oidc_logout_url
 extern log_begin, log_msg, log_kv, log_end
 
 section .rodata
@@ -26,6 +26,7 @@ LSTR k_session, "sessionId"
 LSTR k_all, "all"
 LSTR h_cache, "cache-control"
 LSTR v_no_store, "no-store"
+LSTR v_oidc, "OIDC"
 LSTR cookie_token, "zipline_token"
 LSTR msg_setup_done, "first setup complete"
 LSTR msg_login, "user logged in successfully"
@@ -41,7 +42,7 @@ SQL sql_rollback, `ROLLBACK`
 SQL sql_claim, `UPDATE "Zipline" SET "firstSetup" = false, "updatedAt" = now() WHERE "firstSetup" = true RETURNING "id"`
 SQL sql_superadmin, `INSERT INTO "User" ("id", "updatedAt", "username", "password", "token", "role") VALUES ($1, now(), $2, $3, $4, 'SUPERADMIN')`
 SQL sql_login, `SELECT "id", "password", "totpSecret" FROM "User" WHERE "username" = $1`
-SQL sql_logout, `DELETE FROM "UserSession" WHERE "userId" = $1 AND "id" = $2`
+SQL sql_logout, `DELETE FROM "UserSession" WHERE "userId" = $1 AND "id" = $2 RETURNING "oauthProvider"::text, "oidcIdToken"`
 SQL sql_token, `SELECT "token" FROM "User" WHERE "id" = $1`
 SQL sql_set_token, `UPDATE "User" SET "token" = $1, "updatedAt" = now() WHERE "id" = $2`
 
@@ -529,7 +530,10 @@ FUNC api_login
 
 ; GET /api/auth/logout
 FUNC api_logout
-    sub rsp, 8
+    push rbx
+    push r12
+    push r13
+    xor r12d, r12d                  ; where an OpenID Connect session ends
     call auth_require
     test eax, eax
     jz .out
@@ -540,6 +544,23 @@ FUNC api_logout
     DBCALL db_exec, sql_logout, 2
     test rax, rax
     jnz .failed
+    mov rbx, [db_q + PGQ.first]
+    test rbx, rbx
+    jz .cleared
+    mov rdi, [rbx + ROW_CELLS]
+    test rdi, rdi
+    jz .cleared
+    mov rsi, [rbx + ROW_CELLS + 8]
+    lea rdx, [v_oidc]
+    mov ecx, v_oidc_len
+    call mem_eq
+    test eax, eax
+    jz .cleared
+    mov rdi, [rbx + ROW_CELLS + CELL_SIZE]
+    mov rsi, [rbx + ROW_CELLS + CELL_SIZE + 8]
+    call oidc_logout_url
+    mov r12, rax
+    mov r13, rdx
 .cleared:
     call session_clear
     STRING rdi, esi, "user logged out"
@@ -551,14 +572,34 @@ FUNC api_logout
     lea rdx, [v_no_store]
     mov ecx, v_no_store_len
     call res_header
+    test r12, r12
+    jnz .elsewhere
     STRING rsi, edx, `{"loggedOut":true}`
+    mov edi, 200
+    call reply_json
+    jmp .out
+.elsewhere:
+    imul rdi, r13, 6
+    add rdi, 64
+    call sb_new
+    mov rbx, rax
+    mov rdi, rax
+    SBL `{"loggedOut":true,"redirectUrl":"`
+    mov rsi, r12
+    mov rdx, r13
+    call json_escape
+    SBL `"}`
+    mov rsi, [rbx + SB.ptr]
+    mov rdx, [rbx + SB.len]
     mov edi, 200
     call reply_json
     jmp .out
 .failed:
     call api_internal
 .out:
-    add rsp, 8
+    pop r13
+    pop r12
+    pop rbx
     ret
 
 ; GET /api/user -> {"user": ..., "token": <the zipline_token cookie, if any>}

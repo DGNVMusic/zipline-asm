@@ -28,6 +28,12 @@
 </div>
 <button class="primary">{{%common:actions.save}}</button>
 </form>
+{{#oauth}}<section class="card">
+<h2>OAuth</h2>
+<p class="muted">{{%settings:oauth.description}}</p>
+{{#linked}}<form method="post" action="/dashboard/settings/oauth" class="row"><input type="hidden" name="provider" value="{{provider}}"><span>{{provider}} · {{username}}</span><button class="danger">{{%common:actions.remove}}</button></form>
+{{/linked}}<p class="row">{{#links}}<a class="button" href="/api/auth/oauth/{{path}}?state=link">+ {{label}}</a>{{/links}}</p>
+</section>{{/oauth}}
 <section class="card">
 <h2>{{%settings:sessions.title}}</h2>
 {{#sessions}}{{?other}}<table>

@@ -59,6 +59,7 @@ LSTR s_content_length, "Content-Length: "
 LSTR h_content_length, "content-length"
 LSTR h_transfer, "transfer-encoding"
 LSTR h_location, "location"
+LSTR h_content_type, "content-type"
 LSTR s_chunked, "chunked"
 LSTR m_head, "HEAD"
 LSTR m_get, "GET"
@@ -979,6 +980,7 @@ FUNC http_fetch
     mov rax, [r12 + FETCH.redirects]
     mov F_LEFT, rax
     mov qword [r12 + FETCH.out_len], 0
+    mov qword [r12 + FETCH.type_len], 0
     call hc_new
     test rax, rax
     js .out
@@ -1100,6 +1102,20 @@ FUNC http_fetch
     mov rax, -EPROTO
     jmp .done
 .body:
+    mov rdi, rbx
+    lea rsi, [h_content_type]
+    mov edx, h_content_type_len
+    call hc_header
+    test rax, rax
+    jz .untyped
+    cmp rdx, 120
+    mov ecx, 120
+    cmova rdx, rcx
+    mov [r12 + FETCH.type_len], rdx
+    lea rdi, [r12 + FETCH.type]
+    mov rsi, rax
+    call mem_copy
+.untyped:
     xor r14d, r14d                          ; bytes so far
 .read:
     mov rdx, [r12 + FETCH.out_cap]

@@ -6,11 +6,13 @@ version check, webhooks, OAuth and S3. Needs Docker for PostgreSQL.
 
 import base64
 import datetime
+import hashlib
 import json
 import os
 import sys
 import time
 import unittest
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_app import App, Postgres  # noqa: E402  (takes the binary from argv)
@@ -366,6 +368,289 @@ class Webhooks(Remote):
                 return
             time.sleep(0.05)
         self.fail(f"nothing logged with {parts}:\n{app.output()}")
+
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(64))
+DATA_PNG = "data:image/png;base64," + base64.b64encode(PNG).decode()
+
+
+class Provider:
+    """Discord, GitHub, Google and an OpenID Connect server, all at one mock."""
+
+    def __init__(self):
+        self.token = {"access_token": "at-1", "refresh_token": "rt-1", "id_token": "id.token.1"}
+        self.token_status = 200
+        self.users = {
+            "discord": {"id": "80351110224678912", "username": "nelly", "discriminator": "0", "avatar": "abc"},
+            "github": {"id": 583231, "login": "octocat"},
+            "google": {"id": "1067", "given_name": "Grace", "name": "Grace Hopper"},
+            "oidc": {"sub": "u-42", "preferred_username": " ", "name": "Ada"},
+        }
+
+    def __call__(self, request):
+        json_type = {"content-type": "application/json; charset=utf-8"}
+        profiles = {"/discord.com/api/users/@me": "discord", "/api.github.com/user": "github",
+                    "/www.googleapis.com/oauth2/v1/userinfo": "google", "/userinfo": "oidc"}
+        tokens = ("/discord.com/api/oauth2/token", "/github.com/login/oauth/access_token",
+                  "/oauth2.googleapis.com/token", "/token")
+        if request.path in tokens:
+            return self.token_status, self.token, json_type
+        if request.path in profiles:
+            return 200, self.users[profiles[request.path]], json_type
+        if request.path.startswith("/cdn.discordapp.com/") or request.path == "/picture":
+            return 200, PNG, {"content-type": "image/png"}
+        return 404, {}
+
+
+class OAuth(Remote):
+    def configured(self, **env):
+        provider = Provider()
+        mock = self.mock(provider)
+        settings = {"FEATURES_OAUTH_REGISTRATION": "true", "ZIPLINE_OAUTH_TEST_URL": mock.url}
+        for name in ("DISCORD", "GITHUB", "GOOGLE", "OIDC"):
+            settings[f"OAUTH_{name}_CLIENT_ID"] = f"{name.lower()}-id"
+            settings[f"OAUTH_{name}_CLIENT_SECRET"] = f"{name.lower()} secret&"
+        for name, path in (("AUTHORIZE", "authorize"), ("TOKEN", "token"), ("USERINFO", "userinfo"),
+                           ("END_SESSION", "logout")):
+            settings[f"OAUTH_OIDC_{name}_URL"] = f"{mock.url}/{path}"
+        settings.update(env)
+        return provider, mock, self.app(**settings)
+
+    def start(self, app, name, cookie=None, query=""):
+        """-> (the authorize URL's parameters, the pending-sign-in cookie, the URL)"""
+        response = app.get(f"/api/auth/oauth/{name}{query}", cookie=cookie)
+        self.assertEqual(response.status, 302, response)
+        [pending] = [c for c in response.cookies if c.startswith("zipline_oauth=")]
+        location = response.headers["location"]
+        parameters = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(location).query))
+        return parameters, pending, location
+
+    def finish(self, app, name, state, pending, session=None, query="code=the+code%2F1"):
+        cookie = "; ".join(c for c in (pending, session) if c)
+        return app.get(f"/api/auth/oauth/{name}?{query}&state={state}", cookie=cookie)
+
+    def sign_in(self, app, name, session=None, link=False):
+        parameters, pending, _ = self.start(app, name, cookie=session, query="?state=link" if link else "")
+        return self.finish(app, name, parameters["state"], pending, session=session)
+
+    def session_of(self, response):
+        [session] = [c for c in response.cookies if c.startswith("zipline_session=")]
+        return session
+
+    def error(self, response, status, code):
+        self.assertEqual((response.status, response.json.get("code")), (status, code), response)
+        self.assertFalse([c for c in response.cookies if c.startswith("zipline_session=")])
+
+    def me(self, app, response, to="/dashboard"):
+        self.assertEqual((response.status, response.headers["location"]), (302, to), response)
+        return app.get("/api/user", cookie=self.session_of(response)).json["user"]
+
+    def test_discord_sign_up_then_sign_in(self):
+        provider, mock, app = self.configured()
+        parameters, pending, location = self.start(app, "discord")
+        redirect = f"http://127.0.0.1:{app.port}/api/auth/oauth/discord"
+        self.assertEqual(location.split("?")[0], "https://discord.com/api/oauth2/authorize")
+        state = parameters.pop("state")
+        self.assertEqual(parameters, {"client_id": "discord-id", "redirect_uri": redirect,
+                                      "response_type": "code", "scope": "identify", "prompt": "none"})
+        response = self.finish(app, "discord", state, pending)
+        user = self.me(app, response)
+        self.assertIn("zipline_oauth=", response.cookies)  # used up
+        self.assertEqual((user["username"], user["role"]), ("nelly", "USER"))
+        [linked] = user["oauthProviders"]
+        self.assertEqual((linked["provider"], linked["username"], linked["oauthId"]),
+                         ("DISCORD", "nelly", "80351110224678912"))
+
+        token, profile, picture = mock.requests
+        self.assertEqual(token.form, {"client_id": "discord-id", "client_secret": "discord secret&",
+                                      "grant_type": "authorization_code", "code": "the code/1",
+                                      "redirect_uri": redirect, "scope": "identify"})
+        self.assertEqual(token.headers["content-type"], "application/x-www-form-urlencoded")
+        self.assertEqual(profile.headers["authorization"], "Bearer at-1")
+        self.assertEqual(picture.path, "/cdn.discordapp.com/avatars/80351110224678912/abc.png")
+        self.assertEqual(app.sql("SELECT avatar FROM \"User\" WHERE username = 'nelly'"), DATA_PNG)
+        self.assertEqual(app.sql('SELECT "accessToken", "refreshToken" FROM "OAuthProvider"'), "at-1|rt-1")
+        self.assertEqual(app.sql('SELECT "oauthProvider", "oidcIdToken" IS NULL FROM "UserSession" '
+                                 'WHERE "oauthProvider" IS NOT NULL'), "DISCORD|t")
+
+        # again: the same account, with the newer tokens and name
+        provider.token = {"access_token": "at-2"}
+        provider.users["discord"]["username"] = "nelly2"
+        again = self.me(app, self.sign_in(app, "discord"))
+        self.assertEqual((again["id"], again["username"]), (user["id"], "nelly"))
+        self.assertEqual(app.sql('SELECT "accessToken", "refreshToken", username FROM "OAuthProvider"'),
+                         "at-2|rt-1|nelly2")
+        self.assertEqual(app.sql('SELECT count(*) FROM "User"'), "2")
+
+    def test_github_and_google(self):
+        provider, mock, app = self.configured(OAUTH_GOOGLE_REDIRECT_URI="https://x.example/cb")
+        provider.users["github"]["avatar_url"] = mock.url + "/picture"
+        parameters, pending, location = self.start(app, "github")
+        state = parameters.pop("state")
+        self.assertEqual(parameters, {"client_id": "github-id", "scope": "read:user",
+                                      "redirect_uri": f"http://127.0.0.1:{app.port}/api/auth/oauth/github"})
+        user = self.me(app, self.finish(app, "github", state, pending))
+        self.assertEqual((user["username"], user["oauthProviders"][0]["oauthId"]), ("octocat", "583231"))
+        self.assertEqual(mock.requests[0].json, {"client_id": "github-id", "client_secret": "github secret&",
+                                                 "code": "the code/1",
+                                                 "redirect_uri": parameters["redirect_uri"]})
+        self.assertEqual(mock.requests[0].headers["accept"], "application/json")
+        self.assertEqual(app.sql("SELECT avatar FROM \"User\" WHERE username = 'octocat'"), DATA_PNG)
+
+        parameters, pending, location = self.start(app, "google")
+        self.assertEqual(location.split("?")[0], "https://accounts.google.com/o/oauth2/auth")
+        self.assertEqual((parameters["redirect_uri"], parameters["access_type"], parameters["scope"]),
+                         ("https://x.example/cb", "offline", "https://www.googleapis.com/auth/userinfo.profile"))
+        user = self.me(app, self.finish(app, "google", parameters["state"], pending))
+        self.assertEqual(user["username"], "Grace")
+
+    def test_openid_connect(self):
+        provider, mock, app = self.configured()
+        provider.users["oidc"]["picture"] = mock.url + "/picture"
+        parameters, pending, location = self.start(app, "oidc")
+        self.assertEqual(location.split("?")[0], mock.url + "/authorize")
+        self.assertEqual((parameters["scope"], parameters["response_type"], parameters["code_challenge_method"]),
+                         ("openid email profile offline_access", "code", "S256"))
+        response = self.finish(app, "oidc", parameters["state"], pending)
+        user = self.me(app, response)
+        self.assertEqual(user["username"], "Ada")  # a blank preferred_username is passed over
+        verifier = mock.requests[0].form["code_verifier"]
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=")
+        self.assertEqual((len(verifier), parameters["code_challenge"]), (43, challenge.decode()))
+        self.assertEqual(app.sql("SELECT avatar FROM \"User\" WHERE username = 'Ada'"), DATA_PNG)
+
+        # signing out ends the provider's session too
+        response = app.get("/api/auth/logout", cookie=self.session_of(response))
+        self.assertEqual(response.status, 200, response)
+        url = urllib.parse.urlsplit(response.json["redirectUrl"])
+        self.assertEqual(f"{url.scheme}://{url.netloc}{url.path}", mock.url + "/logout")
+        self.assertEqual(dict(urllib.parse.parse_qsl(url.query)), {
+            "client_id": "oidc-id", "id_token_hint": "id.token.1",
+            "post_logout_redirect_uri": f"http://127.0.0.1:{app.port}/auth/login?logged_out=true"})
+
+        # a picture somewhere else is not fetched
+        app.sql('DELETE FROM "OAuthProvider"')
+        provider.users["oidc"] = {"sub": "u-43", "email": "a@b.example", "picture": "http://localhost:1/picture"}
+        before = len(mock.requests)
+        user = self.me(app, self.sign_in(app, "oidc"))
+        self.assertEqual(user["username"], "a@b.example")
+        self.assertEqual(len(mock.requests), before + 2)
+
+    def test_refusals(self):
+        provider, mock, app = self.configured(OAUTH_DISCORD_DENIED_IDS="80351110224678912",
+                                              OAUTH_GOOGLE_CLIENT_SECRET="")
+        parameters, pending, _ = self.start(app, "github")
+        state = parameters["state"]
+        tampered = state[:-1] + ("0" if state[-1] != "0" else "1")
+        self.error(self.finish(app, "github", tampered, pending), 400, 1064)
+        self.error(self.finish(app, "github", state, None), 400, 1064)
+        self.error(self.finish(app, "oidc", state, pending), 400, 1064)
+        other, _, _ = self.start(app, "github")
+        self.error(self.finish(app, "github", other["state"], pending), 400, 1064)
+        denied = self.finish(app, "github", state, pending, query="error=access_denied")
+        self.error(denied, 400, 6008)
+        self.assertEqual(denied.json["error"], "E6008: OAuth authorization was denied or failed.")
+        self.assertEqual(mock.requests, [])
+
+        self.error(app.get("/api/auth/oauth/github?state=nonsense"), 400, 1064)
+        self.error(app.get("/api/auth/oauth/github?code="), 400, 1000)
+        self.error(app.get("/api/auth/oauth/github?state=link"), 401, 2000)
+        response = app.get("/api/auth/oauth/google")
+        self.error(response, 401, 2003)
+        self.assertEqual(response.json["error"], "E2003: Google OAuth is not configured.")
+
+        self.error(self.sign_in(app, "discord"), 403, 3017)
+
+        provider.users["github"] = {"id": "583231", "login": "octocat"}  # a string is not an id
+        self.error(self.sign_in(app, "github"), 500, 6007)
+        provider.users["github"] = {"id": 1, "login": "admin"}
+        self.error(self.sign_in(app, "github"), 500, 6010)
+        provider.token = {"error": "bad_verification_code"}
+        self.error(self.sign_in(app, "github"), 500, 6008)
+        provider.token = {"token_type": "bearer"}
+        self.error(self.sign_in(app, "github"), 500, 6005)
+        provider.token_status = 500
+        self.error(self.sign_in(app, "github"), 500, 6004)
+        self.assertEqual(app.sql('SELECT count(*) FROM "User"'), "1")
+
+    def test_login_only_and_registration_off(self):
+        _, _, app = self.configured(OAUTH_LOGIN_ONLY="true")
+        self.error(self.sign_in(app, "github"), 500, 6009)
+        _, _, app = self.configured(FEATURES_OAUTH_REGISTRATION="false")
+        self.error(app.get("/api/auth/oauth/github"), 403, 3016)
+
+    def test_dashboard(self):
+        _, mock, app = self.configured()
+        page = app.get("/auth/login").body.decode()
+        for part in ('href="/api/auth/oauth/discord"', 'href="/api/auth/oauth/oidc"', 'name="password"'):
+            self.assertIn(part, page)
+
+        admin = app.login()
+        page = app.get("/dashboard/settings", cookie=admin).body.decode()
+        self.assertIn('href="/api/auth/oauth/github?state=link"', page)
+        self.sign_in(app, "github", session=admin, link=True)
+        page = app.get("/dashboard/settings", cookie=admin).body.decode()
+        self.assertNotIn('href="/api/auth/oauth/github?state=link"', page)
+        self.assertIn('name="provider" value="GITHUB"', page)
+        response = app.post("/dashboard/settings/oauth", body=b"provider=GITHUB", cookie=admin, headers={
+            "content-type": "application/x-www-form-urlencoded", "origin": f"http://127.0.0.1:{app.port}"})
+        self.assertEqual(response.status, 303, response)
+        self.assertEqual(app.sql('SELECT count(*) FROM "OAuthProvider"'), "0")
+
+        # the provider's sign-out, after the form's
+        oidc = self.session_of(self.sign_in(app, "oidc"))
+        response = app.post("/auth/logout", cookie=oidc, headers={"origin": f"http://127.0.0.1:{app.port}"})
+        self.assertEqual(response.status, 200, response)
+        page = response.body.decode()
+        self.assertIn(f'content="0;url={mock.url}/logout?client_id=oidc-id&amp;post_logout_redirect_uri=', page)
+
+    def test_the_password_form_bypassed(self):
+        _, _, app = self.configured(OAUTH_BYPASS_LOCAL_LOGIN="true")
+        page = app.get("/auth/login").body.decode()  # several providers: a choice, no password
+        self.assertNotIn('name="password"', page)
+        self.assertIn('href="/api/auth/oauth/github"', page)
+        self.assertIn('name="password"', app.get("/auth/login?local=true").body.decode())
+
+        one = {f"OAUTH_{name}_CLIENT_ID": "" for name in ("DISCORD", "GOOGLE", "OIDC")}
+        _, _, app = self.configured(OAUTH_BYPASS_LOCAL_LOGIN="true", **one)
+        response = app.get("/auth/login")
+        self.assertEqual((response.status, response.headers["location"]), (303, "/api/auth/oauth/github"), response)
+        self.assertEqual(app.get("/auth/login?logged_out=true").status, 200)
+        response = app.post("/auth/logout", cookie=app.login(), headers={"origin": f"http://127.0.0.1:{app.port}"})
+        self.assertEqual(response.headers["location"], "/auth/login?logged_out=true")
+
+    def test_link_and_unlink(self):
+        provider, _, app = self.configured()
+        admin = app.login()
+        response = self.sign_in(app, "github", session=admin, link=True)
+        self.assertEqual((response.status, response.headers["location"]), (302, "/dashboard/settings"), response)
+        self.assertNotIn("zipline_session=", " ".join(response.cookies))
+        listed = app.get("/api/auth/oauth", cookie=admin).json
+        self.assertEqual([(p["provider"], p["username"]) for p in listed], [("GITHUB", "octocat")])
+        self.error(self.sign_in(app, "github", session=admin, link=True), 400, 1063)
+        provider.users["github"] = {"id": 2, "login": "second"}
+        self.error(self.sign_in(app, "github", session=admin, link=True), 400, 1063)
+
+        # the linking session has to be the one that comes back
+        parameters, pending, _ = self.start(app, "google", cookie=admin, query="?state=link")
+        self.error(self.finish(app, "google", parameters["state"], pending, session=app.login()), 400, 1064)
+
+        def unlink(cookie, name):
+            return app.request("DELETE", "/api/auth/oauth", cookie=cookie, json_body={"provider": name})
+
+        self.error(unlink(admin, "DISCORD"), 400, 1030)
+        self.error(unlink(admin, "github"), 400, 1000)
+        response = unlink(admin, "GITHUB")
+        self.assertEqual((response.status, response.json), (200, []))
+
+        # without a password, the last way in stays
+        nelly = self.session_of(self.sign_in(app, "discord"))
+        self.error(unlink(nelly, "DISCORD"), 400, 1043)
+        self.assertEqual(self.sign_in(app, "google", session=nelly, link=True).status, 302)
+        response = unlink(nelly, "DISCORD")
+        self.assertEqual([p["provider"] for p in response.json], ["GOOGLE"])
+
 
 
 if __name__ == "__main__":

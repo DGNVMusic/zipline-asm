@@ -15,12 +15,14 @@ extern http_reset, settings_sync
 extern page_login, page_setup, page_logout, page_home, page_files, page_files_bulk
 extern page_file, page_file_delete, page_file_favorite, page_upload_file
 extern page_upload_text, page_urls, page_url, page_url_delete, page_settings
-extern page_settings_profile, page_settings_token, page_settings_sessions
+extern page_settings_profile, page_settings_token, page_settings_sessions, page_settings_oauth
 extern page_settings_appearance, page_uploader
 extern st_css, st_js, st_theme_css, st_manifest, st_icon
 extern db_ping, db_arena_ready, db_exec, db_q, db_params, cfg_db_enabled
 extern st_healthcheck, st_robots, st_files_route, st_urls_route
 extern api_setup_get, api_setup_post, api_login, api_logout, api_user_get
+extern api_oauth_list, api_oauth_unlink, api_oauth_discord, api_oauth_github
+extern api_oauth_google, api_oauth_oidc
 extern api_token_get, api_token_patch, api_sessions_get, api_sessions_delete
 extern api_upload, api_upload_partial, api_file_password
 extern api_urls_create, api_urls_list, api_url_get, api_url_patch, api_url_delete
@@ -89,6 +91,12 @@ table:
     ROUTE M_POST,   "/api/setup",                  api_setup_post
     ROUTE M_POST,   "/api/auth/login",             api_login
     ROUTE M_GET,    "/api/auth/logout",            api_logout
+    ROUTE M_GET,    "/api/auth/oauth",             api_oauth_list
+    ROUTE M_DELETE, "/api/auth/oauth",             api_oauth_unlink
+    ROUTE M_GET,    "/api/auth/oauth/discord",     api_oauth_discord
+    ROUTE M_GET,    "/api/auth/oauth/github",      api_oauth_github
+    ROUTE M_GET,    "/api/auth/oauth/google",      api_oauth_google
+    ROUTE M_GET,    "/api/auth/oauth/oidc",        api_oauth_oidc
     ROUTE M_GET,    "/api/user",                   api_user_get
     ROUTE M_PATCH,  "/api/user",                   api_user_patch
     ROUTE M_GET,    "/api/user/recent",            api_recent
@@ -187,6 +195,7 @@ table:
     ROUTE M_POST,   "/dashboard/settings/profile", page_settings_profile
     ROUTE M_POST,   "/dashboard/settings/token",   page_settings_token
     ROUTE M_POST,   "/dashboard/settings/sessions", page_settings_sessions
+    ROUTE M_POST,   "/dashboard/settings/oauth",  page_settings_oauth
     ROUTE M_POST,   "/dashboard/settings/appearance", page_settings_appearance
     ROUTE M_GET,    "/dashboard/settings/uploader", page_uploader
     ROUTE M_GET | M_POST, "/dashboard/folders",    page_folders

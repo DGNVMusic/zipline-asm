@@ -39,6 +39,7 @@ templates:
     TEMPLATE "foot"
     TEMPLATE "login"
     TEMPLATE "setup"
+    TEMPLATE "leave"
     TEMPLATE "home"
     TEMPLATE "files"
     TEMPLATE "file"

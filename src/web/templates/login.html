@@ -1,6 +1,6 @@
 {{>head}}
 <h1>{{site}}</h1>
-<form class="card" method="post" action="/auth/login">
+{{#local}}<form class="card" method="post" action="/auth/login">
 <label>{{%settings:user.form.username.label}}
 <input name="username" autocomplete="username" required value="{{typed}}"{{^totp}} autofocus{{/totp}}></label>
 <label>{{%settings:user.form.password.label}}
@@ -9,5 +9,9 @@
 <input name="code" inputmode="numeric" autocomplete="one-time-code" required autofocus></label>
 {{/totp}}<button class="primary">{{%auth:login.submit}}</button>
 </form>
-{{#registration}}<p class="muted"><a href="/auth/register">{{%auth:register.submit}}</a></p>
+{{/local}}{{#oauth}}<p class="row">{{#oauth_discord}}<a class="button" href="/api/auth/oauth/discord">Discord</a>{{/oauth_discord}}
+{{#oauth_github}}<a class="button" href="/api/auth/oauth/github">GitHub</a>{{/oauth_github}}
+{{#oauth_google}}<a class="button" href="/api/auth/oauth/google">Google</a>{{/oauth_google}}
+{{#oauth_oidc}}<a class="button" href="/api/auth/oauth/oidc">OIDC</a>{{/oauth_oidc}}</p>
+{{/oauth}}{{#registration}}<p class="muted"><a href="/auth/register">{{%auth:register.submit}}</a></p>
 {{/registration}}{{>foot}}

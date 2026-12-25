@@ -33,6 +33,7 @@ from features import features  # noqa: E402
 from ctl import ctl  # noqa: E402
 from ratelimit import ratelimits  # noqa: E402
 from webhooks import ENV as HOOKS, webhooks  # noqa: E402
+from oauth import Provider, env as oauth_env, oauth
 
 BINARY = os.path.abspath(sys.argv[1])
 UPSTREAM = os.path.abspath(sys.argv[2])
@@ -574,6 +575,19 @@ def main():
                               {"NODE_ENV": "development", **env[1]}))
             d.sides = tuple(sides)
             webhooks(d, mocks, multipart)
+
+            # and with an OpenID Connect provider
+            for side in sides:
+                side.close()
+            signed = os.path.join(directory, "oauth")
+            os.mkdir(signed)
+            providers = [Provider(), Provider()]
+            mocks = [Mock(provider) for provider in providers]
+            sides = [Side("rewrite", signed, [BINARY], signed, {"ZIPLINE_WORKERS": "2", **oauth_env(mocks[0])})]
+            sides.append(Side("upstream", signed, ["node", "--import", "tsx", "./src/server"], copy,
+                              {"NODE_ENV": "development", **oauth_env(mocks[1])}))
+            d.sides = tuple(sides)
+            oauth(d, mocks, providers)
         finally:
             for side in sides:
                 side.close()

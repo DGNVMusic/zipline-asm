@@ -37,7 +37,7 @@ LSTR v_unknown, "unknown unknown"
 
 SQL sql_by_token, `SELECT "id", "username", "role"::text FROM "User" WHERE "token" = $1`
 SQL sql_by_session, `SELECT u."id", u."username", u."role"::text FROM "User" u JOIN "UserSession" s ON s."userId" = u."id" WHERE s."id" = $1`
-SQL sql_new_session, `INSERT INTO "UserSession" ("id", "userId", "client", "device", "ua") VALUES ($1, $2, $3, $4, $5)`
+SQL sql_new_session, `INSERT INTO "UserSession" ("id", "userId", "client", "device", "ua", "oauthProvider", "oidcIdToken") VALUES ($1, $2, $3, $4, $5, $6, $7)`
 
 SQL sql_user, `SELECT json_build_object('id', u."id", 'username', u."username", `, \
     `'createdAt', `, TS_OPEN, `u."createdAt"`, TS_CLOSE, `, `, \
@@ -124,6 +124,10 @@ systems_end:
 section .bss align=8
 global user
 user:       resb USER_size
+; How the next session was signed in (provider, then ID token), for OAuth;
+; pointer 0 for neither. session_start takes it and clears it.
+global session_oauth
+session_oauth: resq 4
 client:     resq 2              ; (pointer, length) x client, device, ua
 device:     resq 2
 agent:      resq 2
@@ -483,7 +487,11 @@ FUNC session_start
     DBP 2, [client], [client + 8]
     DBP 3, [device], [device + 8]
     DBP 4, [agent], [agent + 8]
-    DBCALL db_exec, sql_new_session, 5
+    DBP 5, [session_oauth], [session_oauth + 8]
+    DBP 6, [session_oauth + 16], [session_oauth + 24]
+    mov qword [session_oauth], 0
+    mov qword [session_oauth + 16], 0
+    DBCALL db_exec, sql_new_session, 7
     test rax, rax
     jnz .out
 

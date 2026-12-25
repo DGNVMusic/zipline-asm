@@ -30,6 +30,7 @@ extern st_features_metrics_enabled, st_features_metrics_admin_only, st_invites_e
 extern st_return_https, st_max_file_size, st_features_file_requests, st_file_requests_route
 extern storable, unlock_request, request_cookie, api_request_public, access_ok, not_found
 extern type_file_request, type_file_request_len, api_internal
+extern api_oauth_unlink, oauth_login, oauth_panel, st_oauth_bypass_local_login
 
 %define PAGE_MAX    (4 << 20)
 %define FORM_MAX    (1 << 20)
@@ -104,6 +105,15 @@ LSTR h_max_views, "x-zipline-max-views"
 LSTR h_url_password, "x-zipline-password"
 
 ; form and query field names
+LSTR f_provider, "provider"
+LSTR q_local, "local"
+LSTR q_logged_out, "logged_out"
+LSTR k_redirect_url, "redirectUrl"
+LSTR a_logged_out, "/auth/login?logged_out=true"
+LSTR a_discord, "/api/auth/oauth/discord"
+LSTR a_github, "/api/auth/oauth/github"
+LSTR a_google, "/api/auth/oauth/google"
+LSTR a_oidc, "/api/auth/oauth/oidc"
 LSTR f_username, "username"
 LSTR f_password, "password"
 LSTR f_confirm, "confirm"
@@ -145,6 +155,7 @@ LSTR n_%1, %str(%1)
 %endmacro
 TPL login
 TPL setup
+TPL leave
 TPL home
 TPL files
 TPL file
@@ -213,6 +224,7 @@ members:     resq 1
 number:      resb 32
 number2:     resb 32
 list:        resq 8             ; files page: page, pages, total, from, to
+panel:       resq 2             ; settings page: the linked providers, as JSON
 
 section .text
 
@@ -1195,6 +1207,21 @@ setup_needed:
     add rsp, 8
     ret
 
+; flag(name, len) -> 1 when the query says name=true
+flag:
+    sub rsp, 8
+    call query_get
+    IS v_true
+    add rsp, 8
+    ret
+
+section .data
+align 8
+sign_in_paths:
+    dq a_discord, a_discord_len, a_github, a_github_len
+    dq a_google, a_google_len, a_oidc, a_oidc_len
+section .text
+
 ; login_page(totp, status)
 login_page:
     push rbx
@@ -1214,6 +1241,23 @@ login_page:
     je .totp
     TRUE "registration"
 .totp:
+    ; the providers, and the password form unless it is bypassed
+    mov rdi, [page]
+    call oauth_login
+    cmp qword [st_oauth_bypass_local_login], 0
+    je .local
+    test rax, rax
+    jz .local
+    cmp qword [req_method_post], 0
+    jne .local
+    lea rdi, [q_local]
+    mov esi, q_local_len
+    call flag
+    test eax, eax
+    jz .remote
+.local:
+    TRUE "local"
+.remote:
     test rbx, rbx
     jz .send
     TRUE "totp"
@@ -1258,6 +1302,30 @@ FUNC page_login
     call setup_needed
     test eax, eax
     jnz .setup
+    ; with only one provider and the password form bypassed, go straight there
+    cmp qword [st_oauth_bypass_local_login], 0
+    je .show
+    lea rdi, [q_local]
+    mov esi, q_local_len
+    call flag
+    test eax, eax
+    jnz .show
+    lea rdi, [q_logged_out]
+    mov esi, q_logged_out_len
+    call flag
+    test eax, eax
+    jnz .show
+    xor edi, edi
+    call oauth_login
+    cmp rax, 1
+    jne .show
+    shl rdx, 4
+    lea rax, [sign_in_paths]
+    mov rdi, [rax + rdx]
+    mov rsi, [rax + rdx + 8]
+    call redirect
+    jmp .out
+.show:
     xor edi, edi
     mov esi, 200
     call login_page
@@ -1383,13 +1451,40 @@ FUNC page_setup
 ; POST /auth/logout
 FUNC page_logout
     push rbx
+    push r12
+    sub rsp, 8
     call page_start
     call same_origin
     test eax, eax
     jz .out
     CALL_API api_logout
+    cmp rax, 400
+    jae .login
+    lea rdi, [k_redirect_url]
+    mov esi, k_redirect_url_len
+    call reply_member
+    test rax, rax
+    jnz .leave
+    cmp qword [st_oauth_bypass_local_login], 0
+    je .login
+    REDIRECT a_logged_out
+    jmp .out
+.login:
     REDIRECT a_login
+    jmp .out
+.leave:
+    ; the provider ends its session too. A form may only post to this server
+    ; (the CSP), so a page does the leaving instead of a redirect.
+    mov rbx, rax
+    mov r12, rdx
+    imul rdi, rdx, 6
+    add rdi, 1024
+    call data_begin
+    TEXT "url", rbx, r12
+    SEND_PAGE leave
 .out:
+    add rsp, 8
+    pop r12
     pop rbx
     ret
 
@@ -2458,8 +2553,18 @@ settings_page:
     mov [message + 8], r15
     mov r14, [api_body]
     mov r15, [api_body + 8]
+    mov rdi, [user + USER.id]
+    mov rsi, [user + USER.id_len]
+    call oauth_panel
+    mov [panel], rax
+    mov [panel + 8], rdx
     lea rdi, [r15 + r13 + 16384]
+    add rdi, rdx
     call data_begin
+    cmp qword [panel], 0
+    je .no_oauth
+    JSONV "oauth", [panel], [panel + 8]
+.no_oauth:
     TRUE "nav_settings"
     TEXT "token", r12, r13
     JSONV "sessions", r14, r15
@@ -2622,6 +2727,19 @@ FUNC page_settings_sessions
     call body_string
 .send:
     CALL_API api_sessions_delete
+    mov rdi, rax
+    call answered
+    SETTINGS_END
+
+; POST /dashboard/settings/oauth: unlink a provider
+FUNC page_settings_oauth
+    SETTINGS_START
+    call form_post
+    test eax, eax
+    jz .out
+    call body_begin
+    SEND f_provider
+    CALL_API api_oauth_unlink
     mov rdi, rax
     call answered
     SETTINGS_END

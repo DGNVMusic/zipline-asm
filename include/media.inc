@@ -8,7 +8,7 @@
 
 %define MEDIA_OUT_MAX    (256 << 20)
 %define MEDIA_ARENA_MAX  (1536 << 20)
-%define MEDIA_PIXELS_MAX (8192 * 8192)  ; width * height, over all frames
+%define MEDIA_PIXELS_MAX (16383 * 16383) ; width * height over all frames: sharp's limit
 %define MEDIA_SIDE_MAX   65535
 %define MEDIA_SECONDS    60
 

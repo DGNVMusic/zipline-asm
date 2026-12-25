@@ -47,6 +47,7 @@ nodes:     resq 288                     ; freq << 32 | symbol, sorted
 node_freq: resq 576
 parent:    resw 576
 depth:     resb 576
+global bit_buf, bit_count
 bit_buf:   resq 1
 bit_count: resq 1
 head:      resq 1
@@ -579,7 +580,7 @@ FUNC zlib_inflate
 ; --------------------------------------------------------------- deflate ---
 
 ; put_bits(eax = value, ecx = how many), least significant first
-put_bits:
+FUNC put_bits
     mov r11, [bit_count]
     mov edx, ecx
     mov ecx, r11d
@@ -602,7 +603,7 @@ put_bits:
     ret
 
 ; build_lengths(freq, n, lengths, limit): Huffman code lengths of at most limit
-build_lengths:
+FUNC build_lengths
     push rbx
     push rbp
     push r12
@@ -751,7 +752,7 @@ build_lengths:
     jmp .again
 
 ; make_codes(lengths, n, codes): canonical codes, already bit reversed
-make_codes:
+FUNC make_codes
     push rbx
     sub rsp, 64
     xor eax, eax

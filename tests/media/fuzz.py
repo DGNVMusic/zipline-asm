@@ -74,6 +74,12 @@ def seeds(temp):
     add("webp", saved(picture("RGBA"), "WEBP", quality=70, exif=exif))
     add("webp", saved(picture("RGBA"), "WEBP", lossless=True))
     add("webp", saved(picture(), "WEBP", save_all=True, append_images=[picture("RGB").rotate(90)], duration=40))
+    add("webp", saved(picture("RGBA", (130, 90)), "WEBP", save_all=True, lossless=True,
+                      append_images=[picture("RGBA", (130, 90)).rotate(45)], duration=10))
+    # few colours (indexed), and every VP8L transform at full effort
+    add("webp", saved(picture("RGB").quantize(5).convert("RGB"), "WEBP", lossless=True))
+    add("webp", saved(picture("RGB", (200, 160)), "WEBP", lossless=True, quality=100, method=6))
+    add("webp", saved(picture("RGB", (90, 90)), "WEBP", quality=30, method=6))
     add("gif", saved(picture("P"), "GIF"))
     add("gif", saved(picture("P"), "GIF", save_all=True, append_images=[picture("P").rotate(180)], duration=20))
     for compression in (None, "packbits", "tiff_lzw", "tiff_adobe_deflate"):

@@ -16,7 +16,7 @@ extern sb_put, sb_put_u64, pct_encode, trim
 extern mem_eq, mem_eq_nocase, mem_copy, parse_u64, time_now_ms, time_mono_ms
 extern secret_encrypt, secret_decrypt, password_verify
 extern sanitize_filename, data_path
-extern ds_s3, ds_size, ds_open_range, ds_delete
+extern ds_s3, ds_size, ds_open_range, ds_delete, thumbnail_serve
 extern db_exec, db_q, db_params
 extern log_begin, log_msg, log_kv, log_end
 extern st_secret, st_extensionless, st_delete_max_views
@@ -726,9 +726,14 @@ FUNC raw_serve
     jz .missing
     mov rdi, r12
     mov rsi, r13
-    call is_thumbnail              ; thumbnails are not served yet
+    call is_thumbnail
     test eax, eax
-    jnz .missing
+    jz .stored_file
+    mov rdi, r12
+    mov rsi, r13
+    call thumbnail_serve
+    jmp .out
+.stored_file:
     mov rdi, r12
     mov rsi, r13
     call find_file

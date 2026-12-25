@@ -35,6 +35,12 @@
 %define SYS_setsockopt      54
 %define SYS_alarm           37
 %define SYS_fork            57
+%define SYS_access          21
+%define SYS_execve          59
+%define SYS_exit            60
+%define SYS_setrlimit       160
+%define SYS_dup3            292
+%define SYS_pipe2           293
 %define SYS_wait4           61
 %define SYS_kill            62
 %define SYS_getppid         110

@@ -3,6 +3,7 @@
 ; requests; app/partial.asm remembers it between them.
 
 %include "macros.inc"
+%include "media.inc"
 %include "structs.inc"
 %include "db.inc"
 %include "app.inc"
@@ -28,6 +29,9 @@ extern st_urls_route, st_temp_dir, st_datasource_dir, st_return_https
 extern st_default_domain, rate_global
 extern fr_on, fr_id, fr_folder, fr_options, fr_info, fr_load, fr_hold, fr_takes, fr_room, fr_tag
 extern utf8_valid, st_chunks_enabled, client_address
+extern image_compress, image_strip, ff_error, ff_error_len
+extern st_remove_gps, st_files_default_compression_format
+extern st_features_thumbnails_instantaneous, thumbnails_request
 extern partial_hash, partial_claim, partial_begin, partial_claimed, partial_length, partial_chunks
 extern partial_path, partial_advance, partial_wait, partial_end, partial_reserved
 extern hook_upload, hook_flush, sb_init
@@ -55,13 +59,25 @@ struc FILE
     .assumed  resq 1
     .inserted resq 1
     .stored   resq 1
+    .gps      resq 1            ; GPS tags were taken out
+    .format   resq 1            ; FMT_* when it was compressed
 endstruc
 
 section .rodata
 LSTR log_name, "upload"
 no_path:    db 0
 LSTR msg_uploaded, "file uploaded"
-LSTR msg_compress, "image compression is not implemented yet, using the original"
+LSTR msg_compress, "failed to compress file, using original."
+LSTR image_prefix, "image/"
+LSTR m_image_jpeg, "image/jpeg"
+LSTR m_image_png, "image/png"
+LSTR m_image_webp, "image/webp"
+LSTR m_image_jxl, "image/jxl"
+LSTR x_jpg, ".jpg"
+LSTR x_png, ".png"
+LSTR x_webp, ".webp"
+LSTR x_jxl, ".jxl"
+LSTR k_error_ffmpeg, "ffmpeg"
 LSTR msg_orphan, "could not remove the record of a file that was not stored"
 LSTR msg_store, "could not store the file"
 LSTR k_name, "name"
@@ -165,7 +181,8 @@ o_views:     resq 1             ; 0: unlimited
 o_nojson:    resq 1
 o_original:  resq 1
 o_extless:   resq 1
-o_compress:  resq 1
+o_compress:  resq 1             ; FMT_* to compress pictures to, 0: do not
+o_quality:   resq 1             ; 1..100, 0: not a quality that can be used
 o_preview:   resq 2
 o_folder:    resq 2
 o_filename:  resq 2
@@ -525,6 +542,57 @@ percent_ok:
     mov eax, 2
     ret
 
+; type_format(ptr, len) -> eax = the FMT_* of a compression type; anything
+; else is JPEG, as upstream's compressor takes it
+type_format:
+    mov eax, FMT_JPEG
+    cmp rsi, 3
+    jb .out
+    cmp byte [rdi], 'p'
+    jne .webp
+    mov eax, FMT_PNG
+.webp:
+    cmp byte [rdi], 'w'
+    jne .jxl
+    mov eax, FMT_WEBP
+.jxl:
+    cmp byte [rdi], 'j'
+    jne .out
+    cmp byte [rdi + 1], 'x'
+    jne .out
+    mov eax, FMT_JXL
+.out:
+    ret
+
+; quality_of(ptr, len) -> rax = a percentage already checked, as a quality from
+; 1 to 100; 0 when it is none (upstream's compressor refuses it, and the file
+; is stored as it came)
+quality_of:
+    xor eax, eax
+    xor ecx, ecx
+.digit:
+    cmp rcx, rsi
+    jae .out
+    movzx edx, byte [rdi + rcx]
+    inc rcx
+    cmp edx, '.'
+    je .fraction
+    sub edx, '0'
+    imul eax, eax, 10
+    add eax, edx
+    jmp .digit
+.fraction:
+    cmp rcx, rsi
+    jae .out
+    cmp byte [rdi + rcx], '0'
+    jne .none
+    inc rcx
+    jmp .fraction
+.none:
+    xor eax, eax
+.out:
+    ret
+
 ; pick_domain(list, len) -> rax = one entry of a comma separated list, trimmed,
 ; chosen at random; rdx = its length
 FUNC pick_domain
@@ -694,9 +762,9 @@ parse_options:
 .bad_format:
     BAD h_format, "Invalid format"
 
-    ; --- image compression: validated, but not performed yet
+    ; --- image compression
 .compression:
-    xor r14d, r14d              ; a type was given
+    xor r14d, r14d              ; no type given
     HEADER h_ctype_opt, .percent
     mov r12, rax
     mov r13, rdx
@@ -705,29 +773,17 @@ parse_options:
     call one_of
     test eax, eax
     jz .bad_type
-    mov r14d, 1
+    mov rdi, r12
+    mov rsi, r13
+    call type_format
+    mov r14d, eax
     jmp .percent
 .bad_type:
     BAD h_ctype_opt, "Invalid compression type (must be one of: jpg, jpeg, png, webp, jxl)"
-.unsupported_type:
-    mov rdi, 128
-    add rdi, r13
-    call sb_new
-    mov rbx, rax
-    mov rdi, rax
-    SBL 'Compression type "'
-    SBM r12, r13
-    SBL '" is not supported on the system.'
-    lea rdi, [h_ctype_opt]
-    mov esi, h_ctype_opt_len
-    mov rdx, [rbx + SB.ptr]
-    mov rcx, [rbx + SB.len]
-    call bad_option
-    jmp .failed
 .percent:
-    test r14d, r14d
-    jnz .unsupported_type
     HEADER h_cpercent, .password
+    mov r12, rax
+    mov r13, rdx
     mov rdi, rax
     mov rsi, rdx
     call percent_ok
@@ -735,7 +791,18 @@ parse_options:
     je .percent_nan
     cmp eax, 2
     je .percent_range
-    mov qword [o_compress], 1
+    mov rdi, r12
+    mov rsi, r13
+    call quality_of
+    mov [o_quality], rax
+    test r14d, r14d
+    jnz .have_type
+    mov rdi, [st_files_default_compression_format]
+    mov rsi, [st_files_default_compression_format + 8]
+    call type_format
+    mov r14d, eax
+.have_type:
+    mov [o_compress], r14
     jmp .password
 .percent_nan:
     BAD h_cpercent, "Invalid percent (NaN)"
@@ -1761,16 +1828,6 @@ inspect_files:
     mov rax, [r15 + FILE.filename + 8]
     mov [r15 + FILE.orig + 8], rax
 .next:
-    cmp qword [o_compress], 0
-    je .advance
-    mov edi, 1
-    lea rsi, [log_name]
-    mov edx, log_name_len
-    call log_begin
-    lea rdi, [msg_compress]
-    mov esi, msg_compress_len
-    call log_msg
-    call log_end
 .advance:
     inc rbx
     jmp .file
@@ -1817,6 +1874,158 @@ inspect_files:
     mov rsi, rbx
     STRING rdx, ecx, "Invalid characters in original filename"
     call file_error
+.failed:
+    xor eax, eax
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; ---------------------------------------------------------------- pictures ---
+
+; process_images() -> 1 | 0 with the error replied
+; Compresses the pictures when asked to, and takes the GPS metadata out of them
+; when the server is set to.
+process_images:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    xor ebx, ebx
+.file:
+    cmp rbx, [file_count]
+    jae .ok
+    FILE_AT r12, rbx
+    cmp qword [r12 + FILE.mime + 8], image_prefix_len
+    jb .next
+    mov rdi, [r12 + FILE.mime]
+    mov esi, image_prefix_len
+    lea rdx, [image_prefix]
+    mov ecx, image_prefix_len
+    call mem_eq
+    test eax, eax
+    jz .next
+
+    cmp qword [o_compress], 0
+    je .strip
+    cmp qword [partial_on], 0       ; upstream does not compress these
+    jne .strip
+    cmp qword [o_quality], 0
+    je .not_compressed
+    mov rdi, [r12 + FILE.tmp]
+    mov rsi, [o_compress]
+    mov rdx, [o_quality]
+    call image_compress
+    test rax, rax
+    jz .not_compressed
+    mov r13, rax
+    mov r14, rdx
+    mov edi, AT_FDCWD
+    mov rsi, [r12 + FILE.tmp]
+    xor edx, edx
+    SYSCALL SYS_unlinkat
+    mov [r12 + FILE.tmp], r13
+    mov [r12 + FILE.size], r14
+    mov rax, [o_compress]
+    mov [r12 + FILE.format], rax
+
+%macro TARGET 3                     ; format, mimetype, extension
+    cmp rax, %1
+    jne %%other
+    lea rcx, [%2]
+    mov [r12 + FILE.mime], rcx
+    mov qword [r12 + FILE.mime + 8], %2_len
+    lea rcx, [%3]
+    mov [r12 + FILE.ext], rcx
+    mov qword [r12 + FILE.ext + 8], %3_len
+%%other:
+%endmacro
+    TARGET FMT_JPEG, m_image_jpeg, x_jpg
+    TARGET FMT_PNG, m_image_png, x_png
+    TARGET FMT_WEBP, m_image_webp, x_webp
+    TARGET FMT_JXL, m_image_jxl, x_jxl
+    jmp .strip
+.not_compressed:
+    mov edi, 1
+    lea rsi, [log_name]
+    mov edx, log_name_len
+    call log_begin
+    lea rdi, [msg_compress]
+    mov esi, msg_compress_len
+    call log_msg
+    mov rcx, [ff_error_len]
+    test rcx, rcx
+    jz .logged
+    lea rdi, [k_error_ffmpeg]
+    mov esi, k_error_ffmpeg_len
+    mov rdx, [ff_error]
+    call log_kv
+.logged:
+    call log_end
+
+.strip:
+    cmp qword [st_remove_gps], 0
+    je .policy
+    mov rdi, [r12 + FILE.tmp]
+    call image_strip
+    cmp eax, -1
+    je .unreadable
+    mov [r12 + FILE.gps], rax
+    cmp rdx, -1
+    je .policy
+    mov [r12 + FILE.size], rdx
+.policy:
+    ; a new type is held to the list of disabled ones as well
+    cmp qword [r12 + FILE.format], 0
+    je .next
+    mov rdi, [r12 + FILE.mime]
+    mov rsi, [r12 + FILE.mime + 8]
+    call disabled_type
+    test eax, eax
+    jz .next
+    mov rdi, [st_disabled_default]
+    mov rsi, [st_disabled_default + 8]
+    test rdi, rdi
+    jz .refused
+    call normalize_mime
+    test rax, rax
+    jz .refused
+    mov r13, rax
+    mov r14, rdx
+    mov rdi, rax
+    mov rsi, rdx
+    call disabled_type
+    test eax, eax
+    jnz .refused
+    mov [r12 + FILE.mime], r13
+    mov [r12 + FILE.mime + 8], r14
+.next:
+    inc rbx
+    jmp .file
+.ok:
+    mov eax, 1
+    jmp .out
+.refused:
+    mov rdi, [r12 + FILE.mime + 8]
+    add rdi, 64
+    call sb_new
+    mov r14, rax
+    mov rdi, rax
+    SBL "File type "
+    SBM [r12 + FILE.mime], [r12 + FILE.mime + 8]
+    SBL " is not allowed"
+    mov edi, 1065
+    mov rsi, rbx
+    mov rdx, [r14 + SB.ptr]
+    mov rcx, [r14 + SB.len]
+    call file_error
+    jmp .failed
+.unreadable:
+    call api_internal
 .failed:
     xor eax, eax
 .out:
@@ -2403,7 +2612,7 @@ insert_files:
 ; ---------------------------------------------------------------- storage ---
 
 ; copy_file(from, to) -> 0 | -errno          (when a hard link is not possible)
-copy_file:
+FUNC copy_file
     push rbx
     push r12
     push r13
@@ -2787,7 +2996,42 @@ respond:
     SBL `","pending":true}`
     jmp .next_file
 .url_closed:
+    SBL `"`
+    cmp qword [r12 + FILE.gps], 0
+    je .no_gps
+    SBL `,"removedGps":true`
+.no_gps:
+    mov rax, [r12 + FILE.format]
+    test rax, rax
+    jz .file_closed
+    SBL `,"compressed":{"mimetype":"image/`
+    lea rsi, [v_jpeg]
+    mov edx, v_jpeg_len
+    cmp qword [r12 + FILE.format], FMT_PNG
+    jne .subtype_webp
+    lea rsi, [v_png]
+    mov edx, v_png_len
+.subtype_webp:
+    cmp qword [r12 + FILE.format], FMT_WEBP
+    jne .subtype_jxl
+    lea rsi, [v_webp]
+    mov edx, v_webp_len
+.subtype_jxl:
+    cmp qword [r12 + FILE.format], FMT_JXL
+    jne .subtype
+    lea rsi, [v_jxl]
+    mov edx, v_jxl_len
+.subtype:
+    call sb_put
+    SBL `","ext":"`
+    mov rax, [r12 + FILE.ext]
+    lea rsi, [rax + 1]
+    mov rdx, [r12 + FILE.ext + 8]
+    dec rdx
+    call sb_put
     SBL `"}`
+.file_closed:
+    SBL `}`
 .next_file:
     inc rbx
     jmp .file
@@ -3048,6 +3292,9 @@ folder_allows:
 ; keep_files(): hash the password, record the files, move them and reply
 keep_files:
     sub rsp, 8
+    call process_images
+    test eax, eax
+    jz .out
     cmp qword [o_password], 0
     je .insert
     mov rdi, [o_password]
@@ -3064,6 +3311,11 @@ keep_files:
     call store_files
     test eax, eax
     jz .out
+    cmp qword [st_features_thumbnails_instantaneous], 0
+    je .reply
+    mov edi, 1
+    call thumbnails_request
+.reply:
     call respond
     jmp .out
 .internal:

@@ -19,6 +19,8 @@ extern st_temp_dir, st_datasource_dir, st_delete_max_views, st_features_metrics_
 extern st_features_thumbnails_enabled
 extern st_tasks_delete_interval, st_tasks_clear_invites_interval, st_tasks_max_views_interval
 extern st_tasks_metrics_interval, st_tasks_clean_thumbnails_interval
+extern st_tasks_thumbnails_interval, thumbnails_task, thumbnails_init, thumbnails_poll, thumbnails_pending
+extern keep_rerun, request_thumbnails
 
 %define TASK_ARENA (32 << 20)
 
@@ -75,6 +77,7 @@ tasks:
     TASK st_tasks_clear_invites_interval, clear_invites
     TASK st_tasks_clean_thumbnails_interval, clean_thumbnails
     TASK st_tasks_metrics_interval, record_metrics
+    TASK st_tasks_thumbnails_interval, thumbnails_task
     TASK partial_interval, partial_sweep
 tasks_end:
 
@@ -89,6 +92,7 @@ section .text
 FUNC tasks_register
     cmp qword [cfg_db_enabled], 0
     je .out
+    call thumbnails_init
     lea rax, [tasks_run]
     mov [task_entry], rax
 .out:
@@ -137,6 +141,20 @@ tasks_run:
     add rbx, 24
     jmp .task
 .sleep:
+    ; thumbnails asked for between the intervals
+    call thumbnails_pending
+    test eax, eax
+    jz .rest
+    lea rdi, [task_arena]
+    call arena_reset
+    lea rax, [task_arena]
+    mov [req_arena], rax
+    call settings_sync
+    call db_arena_ready
+    test rax, rax
+    js .rest
+    call thumbnails_poll
+.rest:
     lea rdi, [tick]
     xor esi, esi
     SYSCALL SYS_nanosleep
@@ -682,9 +700,9 @@ ENDPOINT api_requery_size, A_ADMIN | RL(1), "requerying size"
     CALL_AFTER requery_size
 END_ENDPOINT
 
-; Generating thumbnails arrives with the codecs (phase 11).
-ENDPOINT api_thumbnails, A_ADMIN | RL(1)
+ENDPOINT api_thumbnails, A_ADMIN | RL(1), "thumbnails task manually run"
     FIELD "rerun", T_BOOL
-    CHECK `SELECT CASE WHEN `, CFG("thumbnails"), ` = 0 THEN 4011 ELSE 9002 END `, \
-        `WHERE $1::jsonb IS NOT NULL`
+    CHECK `SELECT CASE WHEN `, CFG("thumbnails"), ` = 0 THEN 4011 END WHERE $1::jsonb IS NOT NULL`
+    VERIFY keep_rerun
+    CALL_AFTER request_thumbnails
 END_ENDPOINT

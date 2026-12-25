@@ -17,6 +17,8 @@ import io
 import re
 import zipfile
 import shutil
+import struct
+import zlib
 import signal
 import subprocess
 import sys
@@ -243,6 +245,16 @@ MULTIPART = "multipart/form-data; boundary=bb"
 auth = {"authorization": lambda side: side.token}
 
 
+def small_png(width=40, height=30):
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    rows = b"".join(b"\0" + bytes(v for x in range(width) for v in (x * 6 % 256, y * 8 % 256, 90))
+                    for y in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
 def scenario(d):
     credentials = {"username": USERNAME, "password": PASSWORD}
     d.check("web app manifest", "GET", "/manifest.json")
@@ -302,6 +314,9 @@ def scenario(d):
         ("content-range", "bytes 0-1/2"),
     ):
         upload(f"upload with {name}: {value}", [("a.bin", "application/octet-stream", b"a")], {name: value})
+    for name, value in (("type", "bmp"), ("percent", "101"), ("percent", "-1"), ("percent", "x")):
+        upload(f"compression {name} {value}", [("c.png", "image/png", small_png())],
+               {f"x-zipline-image-compression-{name}": value})
     upload("upload disabled extension", [("a.exe", "application/octet-stream", b"a")])
     upload("upload disabled type", [("a.bin", "application/x-bad", b"a")])
     upload("upload too large", [("big.bin", "application/octet-stream", b"x" * 102401)],
@@ -415,6 +430,15 @@ def scenario(d):
     file_management(d)
     features(d, upload, remember)
     view_pages(d)
+
+    # compressed files differ in size from upstream's (another encoder), so they come last
+    if shutil.which("ffmpeg"):
+        for kind, percent in (("jpg", "60"), ("png", "100"), ("webp", "80"), (None, "50"), ("jpeg", "0"),
+                              ("jpg", "55.5")):
+            headers = {"x-zipline-image-compression-percent": percent}
+            if kind:
+                headers["x-zipline-image-compression-type"] = kind
+            upload(f"compress to {kind} at {percent}", [("c.png", "image/png", small_png())], headers)
 
     # sessions, tokens, logout
     d.check("sessions", "GET", "/api/user/sessions", headers=cookie, compare_body=False)

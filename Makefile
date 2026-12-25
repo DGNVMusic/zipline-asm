@@ -12,7 +12,7 @@ UPSTREAM  ?= ../zipline
 # A python that can import playwright, for the browser tests.
 PYTHON    ?= python3
 
-.PHONY: all test unit purity integration differential database browser clean
+.PHONY: all test unit purity integration differential database media browser clean
 
 all: build/zipline
 
@@ -22,7 +22,7 @@ build/zipline: $(OBJ)
 build/unit-tests: $(TEST_OBJ) $(LIB_OBJ)
 	$(LD) $(LDFLAGS) -o $@ $^
 
-build/cryptool build/dbtool build/nettool: build/%: build/tests/tool/%.o $(LIB_OBJ)
+build/cryptool build/dbtool build/nettool build/mediatool: build/%: build/tests/tool/%.o $(LIB_OBJ)
 	$(LD) $(LDFLAGS) -o $@ $^
 
 build/src/web/i18n.o: $(wildcard assets/locales/*/*.json)
@@ -36,17 +36,22 @@ build/%.o: %.asm $(INCLUDES)
 	@mkdir -p $(@D)
 	$(NASM) $(NASMFLAGS) -o $@ $<
 
-test: unit purity integration differential database browser
+test: unit purity integration media differential database browser
 
 unit: build/unit-tests
 	build/unit-tests
 
-purity: build/zipline build/unit-tests build/cryptool build/dbtool build/nettool
+purity: build/zipline build/unit-tests build/cryptool build/dbtool build/nettool build/mediatool
 	sh tests/check_purity.sh $^
 
 integration: build/zipline build/nettool
 	python3 -I tests/integration/test_server.py build/zipline
 	python3 -I tests/integration/test_net.py build/nettool
+
+# Images made and judged by other programs (Pillow, exiftool, libwebp, libjxl, ffmpeg).
+media: build/mediatool
+	UPSTREAM=$(if $(wildcard $(UPSTREAM)/node_modules/tsx),$(abspath $(UPSTREAM))) \
+	    $(PYTHON) -I tests/media/test_strip.py build/mediatool
 
 differential: build/zipline build/cryptool build/dbtool
 	@if command -v node >/dev/null; then \
@@ -77,6 +82,7 @@ database: build/zipline build/dbtool
 	python3 -I tests/database/test_app.py build/zipline
 	python3 -I tests/database/test_pages.py build/zipline
 	python3 -I tests/database/test_remote.py build/zipline
+	python3 -I tests/database/test_media.py build/zipline
 
 browser: build/zipline
 	$(PYTHON) -I tests/browser/test_browser.py build/zipline

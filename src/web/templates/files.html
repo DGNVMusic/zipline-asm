@@ -11,7 +11,7 @@
 {{#empty}}<p class="muted">{{%files:views.noFiles}}</p>{{/empty}}
 <form method="post" action="/dashboard/files/bulk">
 <div class="grid">{{#list.page}}
-<article class="file"><a class="thumb" href="/dashboard/files/{{id}}">{{#image}}<img loading="lazy" alt="" src="/api/user/files/{{id}}/raw{{#token}}?token={{token|url}}{{/token}}">{{/image}}{{^image}}{{type}}{{/image}}</a>
+<article class="file"><a class="thumb" href="/dashboard/files/{{id}}">{{#image}}<img loading="lazy" alt="" src="/api/user/files/{{id}}/raw{{#token}}?token={{token|url}}{{/token}}">{{/image}}{{^image}}{{#thumbnail}}<img loading="lazy" alt="{{type}}" src="/raw/{{path|url}}{{#token}}?token={{token|url}}{{/token}}">{{/thumbnail}}{{^thumbnail}}{{type}}{{/thumbnail}}{{/image}}</a>
 <div class="meta"><input type="checkbox" name="id" value="{{id}}" aria-label="{{name}}"><div><a class="name" href="/dashboard/files/{{id}}">{{#favorite}}★ {{/favorite}}{{name}}</a><span class="muted">{{size|bytes}} · {{createdAt|date}}{{#password}} · 🔒{{/password}}</span></div></div></article>{{/list.page}}
 </div>
 {{^empty}}<div class="card row">

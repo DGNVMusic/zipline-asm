@@ -588,5 +588,160 @@ class Tls(unittest.TestCase):
         self.assertRegex(result.stderr.decode(), "X25519|refused")
 
 
+class Web:
+    """A hand-rolled HTTP server, so that the framing is under the test's control."""
+
+    def __init__(self, routes, context=None):
+        self.routes = routes
+        self.requests = []
+        self.server = Server(self.handle, context)
+        self.port = self.server.port
+
+    def handle(self, server, connection):
+        data = b""
+        while b"\r\n\r\n" not in data:
+            more = connection.recv(65536)
+            if not more:
+                return
+            data += more
+        head, _, body = data.partition(b"\r\n\r\n")
+        lines = head.decode("latin-1").split("\r\n")
+        method, path, _ = lines[0].split(" ")
+        headers = {k.lower(): v.strip() for k, _, v in (line.partition(":") for line in lines[1:])}
+        length = int(headers.get("content-length", 0))
+        while len(body) < length:
+            body += connection.recv(65536)
+        self.requests.append((method, path, headers, body))
+        route = self.routes.get(path.partition("?")[0])
+        if route is None:
+            pieces = [b"HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\n\r\nnope"]
+        elif callable(route):
+            pieces = route(method, headers, body)
+        else:
+            pieces = route
+        for piece in pieces:
+            connection.sendall(piece)
+            time.sleep(0.01)
+        if isinstance(connection, ssl.SSLSocket):
+            connection.unwrap()
+
+
+def answer(status, body, extra=b""):
+    return [b"HTTP/1.1 %d X\r\n%sContent-Length: %d\r\n\r\n" % (status, extra, len(body)) + body]
+
+
+class Http(unittest.TestCase):
+    def web(self, routes, context=None):
+        web = Web(routes, context)
+        self.addCleanup(web.server.close)
+        return web
+
+    def fetch(self, method, url, header="", redirects=0, data=b"", env=None):
+        return tool("http", method, url, header, redirects, input=data, env=env)
+
+    def assert_answer(self, result, status, body):
+        self.assertEqual(result.stderr, b"")
+        line, _, got = result.stdout.partition(b"\n")
+        self.assertEqual(line, b"%d %d" % (status, len(body)))
+        self.assertEqual(got, body)
+
+    def assert_failed(self, result, reason):
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(reason, result.stderr.decode())
+
+    def test_requests(self):
+        web = self.web({"/a%20b": answer(200, b"hello"), "/": answer(200, b"root")})
+        base = f"http://127.0.0.1:{web.port}"
+        self.assert_answer(self.fetch("GET", base + "/a b?x=1&y=%2F#gone", "X-Test: yes"), 200, b"hello")
+        method, path, headers, body = web.requests[-1]
+        self.assertEqual((method, path, body), ("GET", "/a%20b?x=1&y=%2F", b""))
+        self.assertEqual(headers["host"], f"127.0.0.1:{web.port}")
+        self.assertEqual(headers["x-test"], "yes")
+        self.assertEqual(headers["connection"], "close")
+        self.assertEqual(headers["user-agent"], "zipline")
+        self.assertNotIn("content-length", headers)
+        self.assert_answer(self.fetch("GET", base), 200, b"root")
+        sent = pattern(1 << 20)
+        self.assert_answer(self.fetch("POST", base + "/", data=sent), 200, b"root")
+        self.assertEqual(web.requests[-1][3], sent)
+        self.assert_answer(self.fetch("GET", base + "/missing"), 404, b"nope")
+
+    def test_framing(self):
+        big = pattern(200000)
+        routes = {
+            "/chunked": [b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;ext=1\r\nhel", b"lo\r",
+                         b"\n30D40\r\n" + big[:1000], big[1000:] + b"\r\n0\r\nX-Trailer: 1\r\n\r\n"],
+            "/close": [b"HTTP/1.0 200 OK\r\n\r\n", b"until ", b"the end"],
+            "/continue": [b"HTTP/1.1 100 Continue\r\n\r\n", b"HTTP/1.1 201 Created\r\ncontent-LENGTH:  2 \r\n\r\nok"],
+            "/empty": [b"HTTP/1.1 204 No Content\r\nContent-Length: 50\r\n\r\n"],
+            "/head": [b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n"],
+            "/short": [b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nnot fifty"],
+            "/badchunk": [b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n"],
+            "/hugechunk": [b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + b"f" * 20 + b"\r\n"],
+            "/unended": [b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n"],
+            "/garbage": [b"SSH-2.0-OpenSSH\r\n\r\n"],
+            "/endless": [b"HTTP/1.1 200 OK\r\nX: " + b"a" * 40000],
+            "/large": answer(200, pattern((2 << 20) + 1)),
+        }
+        web = self.web(routes)
+        base = f"http://127.0.0.1:{web.port}"
+        self.assert_answer(self.fetch("GET", base + "/chunked"), 200, b"hello" + big)
+        self.assert_answer(self.fetch("GET", base + "/close"), 200, b"until the end")
+        self.assert_answer(self.fetch("GET", base + "/continue"), 201, b"ok")
+        self.assert_answer(self.fetch("GET", base + "/empty"), 204, b"")
+        self.assert_answer(self.fetch("HEAD", base + "/head"), 200, b"")
+        for path, reason in (("/short", "before the response was complete"),
+                             ("/badchunk", "invalid HTTP response"),
+                             ("/hugechunk", "invalid HTTP response"),
+                             ("/unended", "before the response was complete"),
+                             ("/garbage", "invalid HTTP response"),
+                             ("/endless", "invalid HTTP response"),
+                             ("/large", "too large")):
+            self.assert_failed(self.fetch("GET", base + path), reason)
+
+    def test_redirects(self):
+        other = self.web({"/landed": answer(200, b"other")})
+
+        def to(status, location):
+            return answer(status, b"moved", b"Location: %s\r\n" % location.encode())
+
+        web = self.web({"/dir/relative": to(302, "next"), "/dir/next": to(301, "/done"),
+                        "/done": answer(200, b"done"), "/keep": to(307, "/done"),
+                        "/loop": to(302, "/loop"),
+                        "/away": to(302, f"http://127.0.0.1:{other.port}/landed")})
+        base = f"http://127.0.0.1:{web.port}"
+        self.assert_answer(self.fetch("GET", base + "/dir/relative", "Authorization: secret", 5), 200, b"done")
+        self.assertEqual([r[1] for r in web.requests], ["/dir/relative", "/dir/next", "/done"])
+        self.assertEqual(web.requests[-1][2]["authorization"], "secret")
+        self.assert_answer(self.fetch("POST", base + "/keep", redirects=5, data=b"body"), 200, b"done")
+        self.assertEqual((web.requests[-1][0], web.requests[-1][3]), ("POST", b"body"))
+        self.assert_answer(self.fetch("POST", base + "/dir/relative", redirects=5, data=b"body"), 200, b"done")
+        self.assertEqual((web.requests[-1][0], web.requests[-1][3]), ("GET", b""))
+        self.assert_answer(self.fetch("GET", base + "/away", "Authorization: secret", 5), 200, b"other")
+        self.assertNotIn("authorization", other.requests[-1][2])
+        self.assert_answer(self.fetch("GET", base + "/away"), 302, b"moved")
+        self.assert_failed(self.fetch("GET", base + "/loop", redirects=5), "too many redirects")
+
+    def test_https(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pki = Pki(directory)
+            web = self.web({"/": answer(200, pattern(100000))}, context_for(pki.leaf()))
+            url = f"https://localhost:{web.port}/"
+            self.assert_answer(self.fetch("GET", url, env={"SSL_CERT_FILE": pki.ca_file}), 200,
+                               pattern(100000))
+            self.assert_answer(self.fetch("GET", url, env={"NODE_EXTRA_CA_CERTS": pki.ca_file}), 200,
+                               pattern(100000))
+            self.assert_failed(self.fetch("GET", url), "not signed by a trusted authority")
+
+    def test_bad_urls_and_dead_hosts(self):
+        for url in ("ftp://example.test/", "http://", "http://user@host.test/", "http://[::1]/",
+                    "http://host:99999/", "http://ho st/", "nonsense"):
+            self.assert_failed(self.fetch("GET", url), "not a valid http or https URL")
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        self.assert_failed(self.fetch("GET", f"http://127.0.0.1:{port}/"), "refused")
+
+
 if __name__ == "__main__":
     unittest.main()

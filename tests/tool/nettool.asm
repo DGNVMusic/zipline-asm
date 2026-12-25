@@ -3,21 +3,26 @@
 ;   nettool tls HOST PORT MODE [CA-FILE]
 ;       MODE is full, ca or none. Sends stdin over TLS and prints what comes
 ;       back; on failure prints the reason to stderr and exits 1.
+;   nettool http METHOD URL [HEADER-LINE] [REDIRECTS]
+;       Sends stdin as the body, if there is any; prints the status, a space
+;       and the body length on one line, then the body.
 ;
 ;   nettool resolve NAME [HOSTS-FILE RESOLV-FILE PORT]
 ;       prints the address, or "error <errno>"; exit status 1 on failure
 
 %include "macros.inc"
 %include "net.inc"
+%include "client.inc"
 
 extern write_all, cstr_len, parse_u64, fmt_u64, env_init, log_init
 extern dns_resolve, dns_hosts_path, dns_resolv_path, dns_port
 extern tcp_connect, net_open, net_read, net_write, net_close, net_error, net_error_len
 extern tls_alert_code, store_new, store_add_file
+extern http_fetch, mem_copy
 
 section .rodata
 LSTR s_error, "error "
-LSTR s_usage, "usage: nettool resolve|tls ...", 10
+LSTR s_usage, "usage: nettool resolve|tls|http ...", 10
 newline: db 10
 
 section .bss align=16
@@ -28,6 +33,9 @@ line:      resb 256
 conn:      resb NET_size
 opt:       resb TLSOPT_size
 buffer:    resb 65536
+fetch:     resb FETCH_size
+header:    resb 4096
+big:       resb 4 << 20
 
 section .text
 
@@ -206,6 +214,88 @@ tls:
     xor edi, edi
     SYSCALL SYS_exit_group
 
+http:
+    mov edi, 2
+    call arg
+    mov [fetch + FETCH.method], rax
+    mov [fetch + FETCH.method_len], rdx
+    mov edi, 3
+    call arg
+    test rax, rax
+    jz usage
+    mov [fetch + FETCH.url], rax
+    mov [fetch + FETCH.url_len], rdx
+    mov edi, 4
+    call arg
+    test rdx, rdx
+    jz .redirects
+    lea rdi, [header]
+    mov rsi, rax
+    call mem_copy
+    mov word [rax], 0x0a0d
+    add rax, 2
+    lea rcx, [header]
+    mov [fetch + FETCH.headers], rcx
+    sub rax, rcx
+    mov [fetch + FETCH.headers_len], rax
+.redirects:
+    mov edi, 5
+    call arg
+    test rax, rax
+    jz .body
+    mov rdi, rax
+    mov rsi, rdx
+    call parse_u64
+    mov [fetch + FETCH.redirects], rax
+.body:
+    xor r12d, r12d                  ; bytes of body
+.input:
+    xor edi, edi
+    lea rsi, [big]
+    add rsi, r12
+    mov edx, 2 << 20
+    sub rdx, r12
+    xor eax, eax                    ; SYS_read
+    syscall
+    test rax, rax
+    jle .send
+    add r12, rax
+    jmp .input
+.send:
+    test r12, r12
+    jz .call
+    lea rax, [big]
+    mov [fetch + FETCH.body], rax
+    mov [fetch + FETCH.body_len], r12
+.call:
+    lea rax, [big + (2 << 20)]
+    mov [fetch + FETCH.out], rax
+    mov qword [fetch + FETCH.out_cap], 2 << 20
+    mov qword [fetch + FETCH.timeout], 10
+    lea rdi, [fetch]
+    call http_fetch
+    test rax, rax
+    js net_fail
+    mov rsi, rax
+    lea rdi, [line]
+    call fmt_u64
+    mov byte [rax], ' '
+    lea rdi, [rax + 1]
+    mov rsi, [fetch + FETCH.out_len]
+    call fmt_u64
+    mov byte [rax], 10
+    lea rdx, [rax + 1]
+    lea rsi, [line]
+    sub rdx, rsi
+    mov edi, 1
+    call write_all
+    mov edi, 1
+    mov rsi, [fetch + FETCH.out]
+    mov rdx, [fetch + FETCH.out_len]
+    call write_all
+    xor edi, edi
+    SYSCALL SYS_exit_group
+
 usage:
     mov edi, 2
     lea rsi, [s_usage]
@@ -232,4 +322,6 @@ _start:
     je resolve
     cmp byte [rax], 't'
     je tls
+    cmp byte [rax], 'h'
+    je http
     jmp usage

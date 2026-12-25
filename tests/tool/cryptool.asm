@@ -9,6 +9,7 @@ extern write_all
 extern sha1_desc, sha256_desc, sha384_desc, sha512_desc, hash_oneshot, hmac, pbkdf2
 extern secret_encrypt, secret_decrypt, token_create, token_encrypt, token_decrypt
 extern password_hash, password_verify, argon2id, b64_encode, b64_decode, fmt_u64
+extern x25519
 
 %define IN_MAX  (1 << 20)
 %define OUT_MAX (1 << 21)
@@ -100,6 +101,7 @@ _start:
     OP 'A', .argon2
     OP '6', .b64_encode
     OP '7', .b64_decode
+    OP 'X', .x25519
     jmp .fail
 
 .hash:
@@ -235,6 +237,15 @@ _start:
     test rax, rax
     js .fail
     jmp .emit_r15
+.x25519:                            ; scalar, point
+    lea rdi, [output]
+    mov rsi, [fptr]
+    mov rdx, [fptr + 8]
+    call x25519
+    mov r15d, 32
+    test rax, rax
+    jz .emit_r15
+    jmp .fail
 .b64_encode:
     lea rdi, [output]
     mov rsi, [fptr + 8]

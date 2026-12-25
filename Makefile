@@ -58,6 +58,7 @@ differential: build/zipline build/cryptool build/dbtool
 	else \
 	    echo "differential tests SKIPPED: need node and $(UPSTREAM)/node_modules"; \
 	fi
+	python3 -I tests/differential/tlscrypto.py build/cryptool
 	python3 -I tests/differential/app.py build/zipline $(abspath $(UPSTREAM))
 
 database: build/zipline build/dbtool

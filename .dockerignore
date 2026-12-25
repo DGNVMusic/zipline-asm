@@ -1,0 +1,6 @@
+# only what the build reads
+*
+!Makefile
+!include
+!src
+!assets

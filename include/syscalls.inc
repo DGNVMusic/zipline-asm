@@ -90,6 +90,7 @@
 
 %define AF_INET       2
 %define SOCK_STREAM   1
+%define SOCK_DGRAM    2
 %define SOCK_CLOEXEC  0x80000
 %define SOL_SOCKET    1
 %define SO_REUSEADDR  2

@@ -22,7 +22,7 @@ build/zipline: $(OBJ)
 build/unit-tests: $(TEST_OBJ) $(LIB_OBJ)
 	$(LD) $(LDFLAGS) -o $@ $^
 
-build/cryptool build/dbtool: build/%: build/tests/tool/%.o $(LIB_OBJ)
+build/cryptool build/dbtool build/nettool: build/%: build/tests/tool/%.o $(LIB_OBJ)
 	$(LD) $(LDFLAGS) -o $@ $^
 
 build/src/web/i18n.o: $(wildcard assets/locales/*/*.json)
@@ -41,11 +41,12 @@ test: unit purity integration differential database browser
 unit: build/unit-tests
 	build/unit-tests
 
-purity: build/zipline build/unit-tests build/cryptool build/dbtool
+purity: build/zipline build/unit-tests build/cryptool build/dbtool build/nettool
 	sh tests/check_purity.sh $^
 
-integration: build/zipline
+integration: build/zipline build/nettool
 	python3 -I tests/integration/test_server.py build/zipline
+	python3 -I tests/integration/test_net.py build/nettool
 
 differential: build/zipline build/cryptool build/dbtool
 	@if command -v node >/dev/null; then \

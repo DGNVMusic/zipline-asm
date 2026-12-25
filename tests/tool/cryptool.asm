@@ -10,6 +10,7 @@ extern sha1_desc, sha256_desc, sha384_desc, sha512_desc, hash_oneshot, hmac, pbk
 extern secret_encrypt, secret_decrypt, token_create, token_encrypt, token_decrypt
 extern password_hash, password_verify, argon2id, b64_encode, b64_decode, fmt_u64
 extern x25519, chacha_seal, chacha_open
+extern ecdsa_p256_verify, ecdsa_p384_verify, rsa_pkcs1_verify, rsa_pss_verify
 
 %define IN_MAX  (1 << 20)
 %define OUT_MAX (1 << 21)
@@ -21,6 +22,7 @@ output: resb OUT_MAX
 fptr:   resq FIELDS
 flen:   resq FIELDS
 params: resb ARGON2_size
+sigcheck: resb SIGCHECK_size
 
 section .text
 
@@ -104,6 +106,8 @@ _start:
     OP 'X', .x25519
     OP 'S', .seal
     OP 'O', .open
+    OP 'V', .ecdsa
+    OP 'R', .rsa
     jmp .fail
 
 .hash:
@@ -289,6 +293,67 @@ _start:
     lea rax, [output]
     mov [params + GCM.out], rax
     ret
+.ecdsa:                             ; hash id, curve, key, message, signature
+    call algorithm
+    call .digest
+    mov rax, [fptr + 16]
+    mov [sigcheck + SIGCHECK.key], rax
+    mov rax, [flen + 16]
+    mov [sigcheck + SIGCHECK.key_len], rax
+    mov rax, [fptr + 32]
+    mov [sigcheck + SIGCHECK.sig], rax
+    mov rax, [flen + 32]
+    mov [sigcheck + SIGCHECK.sig_len], rax
+    lea rdi, [sigcheck]
+    lea rax, [ecdsa_p256_verify]
+    mov rcx, [fptr + 8]
+    cmp byte [rcx], '2'
+    je .check
+    lea rax, [ecdsa_p384_verify]
+    jmp .check
+.rsa:                               ; hash id, scheme, n, e, message, signature, salt length
+    call algorithm
+    mov [sigcheck + SIGCHECK.desc], rdi
+    mov rsi, [fptr + 32]
+    mov rdx, [flen + 32]
+    lea rcx, [output]
+    call hash_oneshot
+    lea rax, [output]
+    mov [sigcheck + SIGCHECK.hash], rax
+    mov rax, [fptr + 16]
+    mov [sigcheck + SIGCHECK.key], rax
+    mov rax, [flen + 16]
+    mov [sigcheck + SIGCHECK.key_len], rax
+    mov rax, [fptr + 24]
+    mov [sigcheck + SIGCHECK.exp], rax
+    mov rax, [flen + 24]
+    mov [sigcheck + SIGCHECK.exp_len], rax
+    mov rax, [fptr + 40]
+    mov [sigcheck + SIGCHECK.sig], rax
+    mov rax, [flen + 40]
+    mov [sigcheck + SIGCHECK.sig_len], rax
+    INT eax, 6
+    mov [sigcheck + SIGCHECK.salt_len], rax
+    lea rdi, [sigcheck]
+    lea rax, [rsa_pkcs1_verify]
+    mov rcx, [fptr + 8]
+    cmp byte [rcx], '1'
+    je .check
+    lea rax, [rsa_pss_verify]
+.check:
+    call rax
+    xor r15d, r15d
+    test rax, rax
+    jz .emit_r15
+    jmp .fail
+.digest:                            ; rdi = descriptor; hashes field 3
+    mov [sigcheck + SIGCHECK.desc], rdi
+    mov rsi, [fptr + 24]
+    mov rdx, [flen + 24]
+    lea rcx, [output]
+    lea rax, [output]
+    mov [sigcheck + SIGCHECK.hash], rax
+    jmp hash_oneshot
 .b64_encode:
     lea rdi, [output]
     mov rsi, [fptr + 8]

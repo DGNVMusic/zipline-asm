@@ -82,6 +82,30 @@ endstruc
 %define ARGON2_MAX_T 32
 %define ARGON2_MAX_P 64
 
+; The largest number bignum.asm handles: 8192 bits.
+%define BN_MAX 128
+
+; An odd modulus prepared for Montgomery multiplication.
+struc MONT
+    .m  resq 1                ; the modulus, .n limbs
+    .n  resq 1
+    .rr resq 1                ; 2^(128 n) mod m, .n limbs
+    .n0 resq 1                ; -1 / m mod 2^64
+endstruc
+
+; A signature to check. Which fields are used depends on the algorithm.
+struc SIGCHECK
+    .key      resq 1          ; ECDSA: the point 04 X Y; RSA: the modulus
+    .key_len  resq 1
+    .exp      resq 1          ; RSA: the public exponent
+    .exp_len  resq 1
+    .desc     resq 1          ; the hash that made .hash
+    .hash     resq 1          ; .desc's digest of the message
+    .sig      resq 1          ; ECDSA: DER; RSA: the raw value
+    .sig_len  resq 1
+    .salt_len resq 1          ; RSA-PSS
+endstruc
+
 ; base64 flags
 %define B64_URL   1
 %define B64_NOPAD 2

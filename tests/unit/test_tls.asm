@@ -10,6 +10,8 @@ extern hex_encode, hex_decode
 extern x25519, x25519_base
 extern chacha20_xor, poly1305, chacha_seal, chacha_open
 extern sha256_desc, hash_oneshot, hkdf_extract, hkdf_expand, tls_expand_label
+extern sha384_desc, sha512_desc
+extern ecdsa_p256_verify, ecdsa_p384_verify, rsa_pkcs1_verify, rsa_pss_verify
 
 section .rodata
 LSTR sunscreen, "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
@@ -353,3 +355,64 @@ hash_oneshot_empty:
     xor esi, esi
     xor edx, edx
     jmp hash_oneshot
+
+struc SC_CASE
+    .function resq 1
+    .key      resq 1
+    .key_len  resq 1
+    .exp      resq 1
+    .exp_len  resq 1
+    .desc     resq 1
+    .msg      resq 1
+    .msg_len  resq 1
+    .sig      resq 1
+    .sig_len  resq 1
+    .salt_len resq 1
+    .result   resq 1
+endstruc
+
+section .rodata
+%include "signatures.inc"
+
+section .bss align=8
+sigcheck: resb SIGCHECK_size
+
+section .text
+
+; ECDSA and RSA against RFC 6979 and NIST CAVP cases, valid and not
+FUNC test_signatures
+    push rbx
+    push r12
+    sub rsp, 8
+    lea rbx, [signature_cases]
+    mov r12d, SIGNATURE_CASES
+.next:
+    mov rdi, [rbx + SC_CASE.desc]
+    mov rsi, [rbx + SC_CASE.msg]
+    mov rdx, [rbx + SC_CASE.msg_len]
+    lea rcx, [out1]
+    call hash_oneshot
+%macro PASS 1
+    mov rax, [rbx + SC_CASE.%1]
+    mov [sigcheck + SIGCHECK.%1], rax
+%endmacro
+    PASS key
+    PASS key_len
+    PASS exp
+    PASS exp_len
+    PASS desc
+    PASS sig
+    PASS sig_len
+    PASS salt_len
+    lea rax, [out1]
+    mov [sigcheck + SIGCHECK.hash], rax
+    lea rdi, [sigcheck]
+    call [rbx + SC_CASE.function]
+    CHECK_EQ rax, [rbx + SC_CASE.result]
+    add rbx, SC_CASE_size
+    dec r12d
+    jnz .next
+    add rsp, 8
+    pop r12
+    pop rbx
+    ret

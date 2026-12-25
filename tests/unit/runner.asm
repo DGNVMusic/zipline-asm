@@ -33,7 +33,7 @@ TESTS test_mem_eq, test_find_byte, test_parse_u64, test_fmt_u64, test_sbuf, \
       test_scram, test_db_url, test_json_parse, test_migrations, \
       test_parse_duration, test_parse_size, test_parse_iso_date, test_trim, \
       test_pct_decode, test_pct_encode, test_plurals, test_html_escape, test_bytes_text, test_crc32, \
-      test_x25519, test_chacha20_poly1305, test_hkdf
+      test_x25519, test_chacha20_poly1305, test_hkdf, test_signatures
 
 section .rodata
 LSTR s_fail, "FAIL "

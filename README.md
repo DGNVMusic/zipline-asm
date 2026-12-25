@@ -20,6 +20,7 @@ assembly. No libc, no libraries, only raw Linux system calls. It is a proof of c
 - [Status](#status)
 - [System requirements](#system-requirements)
 - [Quick start](#quick-start)
+- [Docker image](#docker-image)
 - [Drop-in replacement for upstream Zipline](#drop-in-replacement-for-upstream-zipline)
 - [Configuration reference](#configuration-reference)
 - [`zipline ctl` reference](#zipline-ctl-reference)
@@ -51,7 +52,7 @@ newer pages are in English only.
 | Uploads with upstream's `x-zipline-*` headers and quotas | `POST /api/upload` |
 | Compressing uploaded pictures to JPEG, PNG, WebP or JPEG XL, with this server's own codecs | `POST /api/upload` |
 | Removing EXIF, GPS, XMP, IPTC and comments from uploaded pictures, when the setting is on | `POST /api/upload` |
-| Video thumbnails, made by `ffmpeg` | `/api/server/thumbnails` |
+| Video thumbnails, made by `ffmpeg`, [which you install](#system-requirements) | `/api/server/thumbnails` |
 | Chunked uploads, and the records they leave | `POST /api/upload/partial`, `/api/user/files/incomplete` |
 | ZIP downloads of a folder, or of all your files | `/api/user/folders/:id/export`, `/api/user/export` |
 | Downloads with ranges, passwords, expiry and view limits | `/raw/:id`, `/u/:id`, `/r/:id` |
@@ -99,9 +100,10 @@ It has had no security review. Keys and passwords are not wiped from memory afte
 | CPU | AVX2, AES-NI and PCLMULQDQ. There is no check at startup: on a CPU without them the server dies with "Illegal instruction" |
 | To build | `make`, `ld` (binutils) and `nasm` **2.x** (tested: 2.16.01). NASM 3.x does not build it, and 2.16.03 needs [a flag](#newer-nasm) |
 | To run | PostgreSQL **14 or newer** (tested: 14, 16, 17, 18) with `scram-sha-256` passwords. `md5` is not supported |
-| Optional | `ffmpeg`, for video thumbnails only |
+| Install first | `ffmpeg`, for video thumbnails. It is not included: install it **before** you pull the [Docker image](#docker-image) or start the server |
 
-The built program is one static file: no libc, no shared libraries, nothing to install next to it.
+The built program is one static file: no libc and no shared libraries. The one program to install next to
+it is `ffmpeg`, which makes the video thumbnails; everything else works without it.
 
 Check your CPU:
 
@@ -118,7 +120,7 @@ It uses Docker for PostgreSQL; [your own PostgreSQL](#without-docker) works too.
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y git make nasm binutils curl
+sudo apt-get install -y git make nasm binutils curl ffmpeg
 git clone https://github.com/DGNVMusic/zipline-asm.git
 cd zipline-asm
 make
@@ -285,6 +287,63 @@ For the URL shortener:
 ```
 
 The tests imitate ShareX's requests; these files have not been tried in ShareX itself.
+
+## Docker image
+
+`ghcr.io/dgnvmusic/zipline-asm` is the server in an otherwise empty image, built from `main` (`latest`)
+and from each release (such as `2026.12.0`). The warning at the top applies.
+
+> [!IMPORTANT]
+> **Install `ffmpeg` on the host BEFORE you pull the image. The image does not contain it.**
+> It has to be a **fully static** build, which you mount into the container. Your distribution's package
+> (`apt-get install ffmpeg`) does **not** work there: it needs libraries the image does not have.
+> Without `ffmpeg`, video thumbnails do not work; everything else does.
+
+### 1. Install a static ffmpeg
+
+This is [John Van Sickle's build](https://johnvansickle.com/ffmpeg/) (GPLv3), the version CI tests with.
+
+```sh
+f=ffmpeg-7.0.2-amd64-static.tar.xz
+curl -fLO https://johnvansickle.com/ffmpeg/releases/$f || curl -fLO https://johnvansickle.com/ffmpeg/old-releases/$f
+echo "abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67  $f" | sha256sum -c - &&
+  sudo mkdir -p /opt/ffmpeg-static &&
+  sudo tar -xJf $f -C /opt/ffmpeg-static --strip-components=1 --no-same-owner
+```
+
+### 2. Pull the image and run it
+
+While the package is private, log in first, with a GitHub token that has `read:packages`:
+`docker login ghcr.io -u YOUR_GITHUB_USERNAME`.
+
+```sh
+docker pull ghcr.io/dgnvmusic/zipline-asm:latest
+docker network create zipline-net
+docker run -d --name zipline-pg --network zipline-net -e POSTGRES_PASSWORD=zipline \
+  -v zipline-pg:/var/lib/postgresql/data postgres:16
+for i in $(seq 60); do docker exec zipline-pg pg_isready -q -h 127.0.0.1 -U postgres && break; sleep 1; done
+
+cat > zipline.env <<EOF
+CORE_SECRET=$(head -c 48 /dev/urandom | base64 | tr -d '/+=\n')
+DATABASE_URL=postgresql://postgres:zipline@zipline-pg:5432/zipline
+EOF
+chmod 600 zipline.env
+
+docker run -d --name zipline --network zipline-net -p 127.0.0.1:3000:3000 --env-file zipline.env \
+  --mount type=bind,src=/opt/ffmpeg-static/ffmpeg,dst=/usr/local/bin/ffmpeg,readonly \
+  -v zipline-data:/data ghcr.io/dgnvmusic/zipline-asm:latest
+curl -sS --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:3000/api/healthcheck; echo
+```
+
+Then open <http://127.0.0.1:3000> and create the administrator. Keep `zipline.env`: API tokens are
+encrypted with `CORE_SECRET`.
+
+- The `--mount` line is what gives the server its `ffmpeg`. Docker refuses to start the container if the
+  file is missing.
+- The server runs as uid 65532 and keeps its files in `/data`. A host directory mounted there has to
+  belong to that user.
+- There is no shell in the image, so check the healthcheck from outside.
+- `zipline ctl` runs as `docker exec zipline /zipline ctl list-users`.
 
 ## Drop-in replacement for upstream Zipline
 
@@ -474,7 +533,7 @@ The bucket is checked at startup; one that cannot be used stops the server.
 
 | Variable | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `FFMPEG_PATH` | path | found on `PATH` | The `ffmpeg` to run |
+| `FFMPEG_PATH` | path | found on `PATH` | The `ffmpeg` to run, which you install yourself. The Docker image sets `/usr/local/bin/ffmpeg`, where you [mount it](#docker-image) |
 | `PATH` | list (`:`) | | Searched for `ffmpeg` |
 | `ZIPLINE_NO_COLOR` | string | | Any non-empty value turns log colour off. Colour is only used on a terminal |
 | `ZIPLINE_GITHUB_TOKEN` | string | | Sent with the version check |
@@ -549,7 +608,7 @@ The default is what a new database gets. "none" means unset.
 | `FEATURES_OAUTH_REGISTRATION` | boolean | `false` | |
 | `FEATURES_DELETE_ON_MAX_VIEWS` | boolean | `true` | |
 | `FEATURES_FILE_REQUESTS` | boolean | `true` | |
-| `FEATURES_THUMBNAILS_ENABLED` | boolean | `true` | Needs `ffmpeg` |
+| `FEATURES_THUMBNAILS_ENABLED` | boolean | `true` | Needs `ffmpeg`, [installed by you](#system-requirements) |
 | `FEATURES_THUMBNAILS_NUM_THREADS` | integer | `4` | Accepted, no effect: one process makes thumbnails |
 | `FEATURES_THUMBNAILS_FORMAT` | string | `jpg` | `jpg`, `png`, `webp` |
 | `FEATURES_THUMBNAILS_INSTANTANEOUS` | boolean | `false` | |
@@ -892,8 +951,9 @@ Different on purpose, or simpler:
 
 Pictures and videos:
 
-- Video thumbnails need `ffmpeg` (on `PATH`, or named by `FFMPEG_PATH`), as upstream's do. Pictures
-  need no other program.
+- Video thumbnails need `ffmpeg` (on `PATH`, or named by `FFMPEG_PATH`), as upstream's do. Install it
+  before you start: neither the releases nor the [Docker image](#docker-image) include it. Pictures need
+  no other program.
 - AVIF is read, not written, with this server's own AV1 decoder. Of an animated one only the primary
   picture is kept. More than 8 bits become 8, and HDR pictures (PQ, HLG) are not tone mapped.
 - HEIC and JPEG XL pictures are not read, so they are not compressed. Upstream does not either.
@@ -966,6 +1026,7 @@ Server and database:
 | What you see | Why, and what to do |
 | --- | --- |
 | `section-crossing relocation` errors from `make` | Newer NASM: see [Newer NASM](#newer-nasm) |
+| `cannot find ffmpeg executable` in the log, or videos without thumbnails | `ffmpeg` is not installed, or in Docker not mounted: see [System requirements](#system-requirements) and [Docker image](#docker-image). Restart the server or recreate the container afterwards |
 | `Illegal instruction` | The CPU lacks AVX2, AES-NI or PCLMULQDQ |
 | `no database configured` | The environment is not loaded: `set -a; . ./.env; set +a` |
 | `CORE_SECRET must be set, at least 32 characters long` | As it says |

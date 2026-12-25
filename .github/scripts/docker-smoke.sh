@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Boots the image on an empty database and uses it: healthcheck, first setup,
-# upload and download, a video thumbnail (the bundled ffmpeg) and a clean stop.
+# upload and download, a video thumbnail and a clean stop.
 #
-#   docker-smoke.sh IMAGE DATABASE_URL [docker run options...]
+#   FFMPEG=/path/to/ffmpeg docker-smoke.sh IMAGE DATABASE_URL [docker run options...]
 #
+# The image has no ffmpeg: FFMPEG names a fully static one on the host, which is
+# mounted into it the way the README tells users to.
 # The server has to be reachable at 127.0.0.1:$PORT (default 3000), so pass
 # -p 127.0.0.1:3000:3000 or --network host. Needs docker and curl.
 set -euo pipefail
@@ -15,6 +17,7 @@ port=${PORT:-3000}
 base=http://127.0.0.1:$port
 name=zipline-smoke-$$
 work=$(mktemp -d)
+mount=type=bind,src=${FFMPEG:?set it to a static ffmpeg},dst=/usr/local/bin/ffmpeg,readonly
 
 cleanup() {
     status=$?
@@ -32,7 +35,7 @@ fail() {
 }
 
 # A new named volume: the unprivileged user has to be able to write to it.
-docker run -d --name "$name" -v "$name":/data \
+docker run -d --name "$name" -v "$name":/data --mount "$mount" \
     -e CORE_SECRET="$(head -c 48 /dev/urandom | base64 | tr -d '/+=\n')" \
     -e DATABASE_URL="$database" \
     -e CORE_PORT="$port" \
@@ -61,8 +64,8 @@ curl -fsS -o "$work/downloaded.bin" "$url"
 cmp "$work/test.bin" "$work/downloaded.bin" || fail "the download differs from the upload"
 echo "upload and download ok"
 
-# The image's own ffmpeg makes the clip, so the host needs none.
-docker run --rm --entrypoint /usr/local/bin/ffmpeg "$image" -v error \
+# The mounted ffmpeg makes the clip, inside the image.
+docker run --rm --mount "$mount" --entrypoint /usr/local/bin/ffmpeg "$image" -v error \
     -f lavfi -i testsrc=size=320x240:rate=10:duration=2 \
     -movflags frag_keyframe+empty_moov -f mp4 - >"$work/clip.mp4"
 [ -n "$(upload "$work/clip.mp4" video/mp4)" ] || fail "the video upload returned no address"
